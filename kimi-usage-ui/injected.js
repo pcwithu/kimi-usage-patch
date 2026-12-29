@@ -146,6 +146,7 @@
             for (var pi = 0; pi < it.prompt_ids.length; pi++) registerAlias(sess, turn, it.prompt_ids[pi]);
           }
           var kind = it.kind || it.type;
+          if (kind === 'user_message' || it.placement === 'opener') turn.hasOpener = true;
           if (kind === 'tool') {
             var key = it.item_id || it.tool_call_id || it.toolCallId || it.id || ('item_' + j);
             var endMs = toMs(it.ended_at ?? it.endedAt);
@@ -165,6 +166,7 @@
       }
       var st = toMs(o.started_at ?? o.startedAt ?? o.created_at ?? o.createdAt);
       if (st) turn.startMs = turn.startMs ? Math.min(turn.startMs, st) : st;
+      if (o.continuation !== undefined) turn.continuation = o.continuation;
       var en = toMs(o.ended_at ?? o.endedAt ?? o.finished_at);
       if (en) { turn.endMs = en; turn.finished = true; }
       if (o.status === 'ended' || o.status === 'completed') turn.finished = true;
@@ -204,7 +206,34 @@
         cachePct: inTotal > 0 ? (usage.cacheRead / inTotal * 100).toFixed(2) : null,
         stepCount: stepCount, totalMs: totalMs, modelMs: modelMs, toolMs: toolMs,
         ttftAvgMs: ttftN ? ttftSum / ttftN : null, tps: tps,
-        streamMs: streamMsSum, outForTps: tOutForTps, startMs: t.startMs, finished: t.finished,
+        streamMs: streamMsSum, outForTps: tOutForTps, startMs: t.startMs, endMs: t.endMs, finished: t.finished,
+      };
+    }
+
+    // One user round is split by Kimi into several API turns (tool loop,
+    // continuation chain). Merge them back into a single round summary so the
+    // pill under an .a-msg shows the whole round instead of its first turn.
+    function calcRound(list) {
+      var u = mkUsage(), steps = 0, modelMs = 0, toolMs = 0, ttftSum = 0, ttftN = 0, streamMs = 0, outForTps = 0;
+      var startMs = null, endMs = null, finished = true, ids = [];
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        ids.push(c.turnId);
+        addU(u, c.usage); steps += c.stepCount; modelMs += c.modelMs; toolMs += c.toolMs;
+        if (c.ttftAvgMs !== null) { ttftSum += c.ttftAvgMs; ttftN++; }
+        streamMs += c.streamMs; outForTps += c.outForTps;
+        if (c.startMs && (startMs === null || c.startMs < startMs)) startMs = c.startMs;
+        if (c.endMs && (endMs === null || c.endMs > endMs)) endMs = c.endMs;
+        if (!c.finished) finished = false;
+      }
+      var inTotal = u.inputOther + u.cacheRead + u.cacheWrite;
+      return {
+        turnId: list[0].turnId, roundTurnIds: ids, usage: u, inTotal: inTotal, totalTok: sumU(u),
+        cachePct: inTotal > 0 ? (u.cacheRead / inTotal * 100).toFixed(2) : null,
+        stepCount: steps, totalMs: (endMs !== null && startMs !== null && endMs >= startMs) ? (endMs - startMs) : null,
+        modelMs: modelMs, toolMs: toolMs, ttftAvgMs: ttftN ? ttftSum / ttftN : null,
+        tps: streamMs > 50 && outForTps > 0 ? outForTps / (streamMs / 1000) : null,
+        streamMs: streamMs, outForTps: outForTps, startMs: startMs, endMs: endMs, finished: finished,
       };
     }
 
@@ -221,6 +250,27 @@
         if (Number.isFinite(an) && Number.isFinite(bn) && an !== bn) return an - bn;
         return (a.startMs || 0) - (b.startMs || 0);
       });
+      // Group turns into user rounds: a user_message opener starts a round, any
+      // following turn that carries a continuation flag belongs to that round.
+      // Turns without continuation metadata (legacy/partial payloads) stay standalone.
+      var groups = [];
+      var curGroup = null;
+      for (var gi = 0; gi < turns.length; gi++) {
+        var gc = turns[gi];
+        var gt = sess.turns[gc.turnId];
+        var gOpener = !!(gt && gt.hasOpener);
+        var gCont = gt ? gt.continuation : undefined;
+        if (!curGroup || gOpener || gCont === undefined) {
+          curGroup = [];
+          groups.push(curGroup);
+        }
+        curGroup.push(gc);
+      }
+      var roundOf = Object.create(null);
+      for (var gj = 0; gj < groups.length; gj++) {
+        var round = calcRound(groups[gj]);
+        for (var gk = 0; gk < round.roundTurnIds.length; gk++) roundOf[round.roundTurnIds[gk]] = round;
+      }
       var u = mkUsage(), steps = 0, modelMs = 0, toolMs = 0, ttftSum = 0, ttftN = 0, streamMsAll = 0, outForTpsAll = 0;
       for (var i = 0; i < turns.length; i++) {
         var c = turns[i];
@@ -230,7 +280,7 @@
       }
       var inT = u.inputOther + u.cacheRead + u.cacheWrite;
       return {
-        sessionId: sess.id, turns: turns, rounds: turns.length, steps: steps, usage: u,
+        sessionId: sess.id, turns: turns, rounds: groups.length, roundOf: roundOf, steps: steps, usage: u,
         totalTok: sumU(u), inTotal: inT, cachePct: inT > 0 ? (u.cacheRead / inT * 100).toFixed(2) : null,
         modelMs: modelMs, toolMs: toolMs, ttftAvgMs: ttftN ? ttftSum / ttftN : null,
         tps: streamMsAll > 50 && outForTpsAll > 0 ? outForTpsAll / (streamMsAll / 1000) : null,
@@ -423,8 +473,8 @@
         ev.stopPropagation();
         var btn = this;
         var tid = btn.getAttribute('data-kts-bound-turn');
-        var all = computeSummary(activeSessionId), target = null;
-        for (var x = 0; x < all.turns.length; x++) if (all.turns[x].turnId === tid) target = all.turns[x];
+        var all = computeSummary(activeSessionId), target = (all.roundOf && all.roundOf[tid]) || null;
+        if (!target) for (var x = 0; x < all.turns.length; x++) if (all.turns[x].turnId === tid) target = all.turns[x];
         if (!target) return;
         showCard(btn, '本轮性能与用量概况', [
           { head: '耗时与生成速度', rows: [['总用时', fmtDur(target.totalMs)], ['输出速度', target.tps !== null ? target.tps.toFixed(1) + ' tok/s' : '-']] },
@@ -463,6 +513,12 @@
       var sum = computeSummary(activeSessionId);
       var byTurn = Object.create(null);
       for (var i = 0; i < sum.turns.length; i++) byTurn[sum.turns[i].turnId] = sum.turns[i];
+      // Match containers to the round summary (all turns of the same user round merged).
+      var byRound = Object.create(null);
+      for (var bi = 0; bi < sum.turns.length; bi++) {
+        var bTurn = sum.turns[bi];
+        byRound[bTurn.turnId] = (sum.roundOf && sum.roundOf[bTurn.turnId]) || bTurn;
+      }
 
       var amsg = document.querySelectorAll('.a-msg');
       var containers = amsg.length ? amsg : document.querySelectorAll('[data-turn-id]');
@@ -481,18 +537,25 @@
         if (attr0 !== null && attr0 !== undefined) {
           var a0 = String(attr0);
           var mapped0 = sess.idMap[a0];
-          if (mapped0 !== undefined && byTurn[mapped0]) { t0 = byTurn[mapped0]; v0 = 'alias'; }
-          else if (byTurn[a0]) { t0 = byTurn[a0]; v0 = 'alias'; }
+          if (mapped0 !== undefined && byRound[mapped0]) { t0 = byRound[mapped0]; v0 = 'alias'; }
+          else if (byRound[a0]) { t0 = byRound[a0]; v0 = 'alias'; }
           if (!t0) {
             var um0 = a0.match(UUID_RE);
             if (um0) {
               var ut0 = sess.uuidMap[um0[0].toLowerCase()];
-              if (ut0 !== undefined && byTurn[ut0]) { t0 = byTurn[ut0]; v0 = 'uuid'; }
+              if (ut0 !== undefined && byRound[ut0]) { t0 = byRound[ut0]; v0 = 'uuid'; }
             }
           }
         }
         targets[j0] = { target: t0, via: v0 };
-        if (t0) { matchedIds[t0.turnId] = true; lastMatchedIdx = j0; }
+        if (t0) {
+          if (t0.roundTurnIds) {
+            for (var rk0 = 0; rk0 < t0.roundTurnIds.length; rk0++) matchedIds[t0.roundTurnIds[rk0]] = true;
+          } else {
+            matchedIds[t0.turnId] = true;
+          }
+          lastMatchedIdx = j0;
+        }
       }
 
       // 第二遍：只对尾部未匹配容器按"turns 尾部连续无 items 的新轮"对齐；
@@ -514,8 +577,13 @@
         if (newTurns.length === tail.length) {
           for (var t2 = 0; t2 < tail.length; t2++) {
             var ut2 = newTurns[t2];
-            targets[tail[t2]] = { target: ut2, via: 'order' };
-            matchedIds[ut2.turnId] = true;
+            var rt2 = byRound[ut2.turnId] || ut2;
+            targets[tail[t2]] = { target: rt2, via: 'order' };
+            if (rt2.roundTurnIds) {
+              for (var rk2 = 0; rk2 < rt2.roundTurnIds.length; rk2++) matchedIds[rt2.roundTurnIds[rk2]] = true;
+            } else {
+              matchedIds[ut2.turnId] = true;
+            }
           }
         }
       }
@@ -547,7 +615,8 @@
         }
         existing.setAttribute('data-kts-bound-turn', target.turnId);
         existing.setAttribute('data-kts-bound-sess', activeSessionId);
-        var label = '⏱ 用量 ' + fmtCompact(target.totalTok) + ' tok · 用时 ' + (target.finished ? fmtDur(target.totalMs) : '进行中') + (target.cachePct !== null ? ' · 命中 ' + target.cachePct + '%' : '') + (target.startMs ? ' · ' + fmtClock(target.startMs) : '');
+        var clockMs = target.finished && target.endMs ? target.endMs : target.startMs;
+        var label = '⏱ 用量 ' + fmtCompact(target.totalTok) + ' tok · 用时 ' + (target.finished ? fmtDur(target.totalMs) : '进行中') + (target.cachePct !== null ? ' · 命中 ' + target.cachePct + '%' : '') + (clockMs ? ' · ' + fmtClock(clockMs) : '');
         if (existing.getAttribute('data-kts-label') !== label) { existing.textContent = label; existing.setAttribute('data-kts-label', label); }
       }
 

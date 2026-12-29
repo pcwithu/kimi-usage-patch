@@ -277,6 +277,59 @@ try {
   assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('3.7k tok'), '切回后状态条应恢复 session_A 的数值');
   console.log('PASS 6: 反复切换会话时按侧边栏当前会话渲染，旧胶囊清理、新胶囊与状态条均正确');
 
+  // PASS 7: 同一轮多个 turn（continuation 链）聚合成一个胶囊，时间显示整轮结束时刻
+  const t3El = new El('div'); t3El.className = 'a-msg turn-anchor';
+  t3El.setAttribute('data-turn-id', 'cccccccc-1111-2222-3333-444444444444:0');
+  document.body.appendChild(t3El);
+  const rUsage = (io, cr, out) => ({ input_other: io, input_cache_read: cr, input_cache_creation: 0, output: out });
+  ws.emit({
+    session_id: 'session_A',
+    turns: [
+      {
+        turn_id: 't_round_1', id: 'msg_cccc', ordinal: 10, turn_number: 10,
+        started_at: '2026-01-03T00:00:00.000Z', ended_at: '2026-01-03T00:00:30.000Z', status: 'ended',
+        continuation: 'background',
+        usage: rUsage(100, 900, 100),
+        steps: [{ index: 1, started_at: '2026-01-03T00:00:00.000Z', ended_at: '2026-01-03T00:00:30.000Z', usage: rUsage(100, 900, 100) }],
+        items: [
+          { type: 'user_message', item_id: 'msg_cccc0001', placement: 'opener', prompt_ids: ['msg_cccc0001'] },
+          { type: 'assistant_message', item_id: 'cccccccc-1111-2222-3333-444444444444:0' },
+        ],
+      },
+      {
+        turn_id: 't_round_2', ordinal: 11, turn_number: 11,
+        started_at: '2026-01-03T00:00:40.000Z', ended_at: '2026-01-03T00:01:10.000Z', status: 'ended',
+        continuation: 'background',
+        usage: rUsage(200, 800, 200),
+        steps: [{ index: 1, started_at: '2026-01-03T00:00:40.000Z', ended_at: '2026-01-03T00:01:10.000Z', usage: rUsage(200, 800, 200) }],
+        items: [{ type: 'tool_call', item_id: 'call_round_2' }],
+      },
+      {
+        turn_id: 't_round_3', ordinal: 12, turn_number: 12,
+        started_at: '2026-01-03T00:01:20.000Z', ended_at: '2026-01-03T00:01:50.000Z', status: 'ended',
+        continuation: 'none',
+        usage: rUsage(100, 800, 100),
+        steps: [{ index: 1, started_at: '2026-01-03T00:01:20.000Z', ended_at: '2026-01-03T00:01:50.000Z', usage: rUsage(100, 800, 100) }],
+        items: [{ type: 'tool_call', item_id: 'call_round_3' }],
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 900));
+  const t3Pill = t3El.querySelectorAll('.kts-pill');
+  assert.equal(t3Pill.length, 1, '整轮应只挂 1 个胶囊');
+  const dEnd = new Date('2026-01-03T00:01:50.000Z');
+  const expClock = String(dEnd.getHours()).padStart(2, '0') + ':' + String(dEnd.getMinutes()).padStart(2, '0');
+  assert.ok(t3Pill[0].textContent.includes('3.3k tok'), '胶囊应显示整轮 token 合计: ' + t3Pill[0].textContent);
+  assert.ok(t3Pill[0].textContent.includes('用时 1分50秒'), '胶囊应显示整轮墙钟用时: ' + t3Pill[0].textContent);
+  assert.ok(t3Pill[0].textContent.includes('命中 86.21%'), '胶囊应显示整轮缓存命中: ' + t3Pill[0].textContent);
+  assert.ok(t3Pill[0].textContent.includes('· ' + expClock), '胶囊时间应显示整轮结束时刻 ' + expClock + ': ' + t3Pill[0].textContent);
+  assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('4 轮 8 步'), '状态条轮数应按用户轮分组统计');
+  t3Pill[0].listeners.click[0].call(t3Pill[0], { stopPropagation() {} });
+  const roundCards = document.body.querySelectorAll('.kts-card');
+  assert.ok(roundCards.length === 1 && roundCards[0].innerHTML.includes('3,300 tok') && roundCards[0].innerHTML.includes('2,900 tok'), '弹窗应显示整轮用量分解');
+  fireDocPointerDown(underlyingBtn);
+  console.log('PASS 7: 同一轮多个 turn 聚合为一个胶囊（整轮 token/用时/命中/结束时间），弹窗与轮数同步');
+
   console.log('\n全部测试通过。');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
