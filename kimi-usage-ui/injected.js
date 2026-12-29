@@ -1,4 +1,4 @@
-(function () {
+;(function () {
   'use strict';
   try {
     if (window.__ktsUiLoaded) return;
@@ -588,6 +588,16 @@
         }
       }
 
+      // A round can span several .a-msg containers (one per turn/continuation).
+      // Keep the merged pill only on the last matched container of each round.
+      var lastIdxByRound = Object.create(null);
+      for (var jr = 0; jr < containers.length; jr++) {
+        var mtr = targets[jr];
+        if (!mtr || mtr.skip || !mtr.target) continue;
+        var rkey = (mtr.target.roundTurnIds ? 'R:' : 'T:') + mtr.target.turnId;
+        lastIdxByRound[rkey] = jr;
+      }
+
       for (var j = 0; j < containers.length; j++) {
         var cont = containers[j];
         if (!cont || (cont.classList && (cont.classList.contains('cn') || cont.classList.contains('gn')))) continue;
@@ -603,6 +613,11 @@
             var boundSess = existing.getAttribute('data-kts-bound-sess');
             if ((boundSess && boundSess !== activeSessionId) || !boundTid || !byTurn[boundTid]) existing.remove();
           }
+          continue;
+        }
+        var roundKey = (target.roundTurnIds ? 'R:' : 'T:') + target.turnId;
+        if (lastIdxByRound[roundKey] !== j) {
+          if (existing) existing.remove();
           continue;
         }
         if (via === 'alias') matchedByAlias++; else if (via === 'uuid') matchedByUuid++; else matchedByOrder++;

@@ -330,6 +330,45 @@ try {
   fireDocPointerDown(underlyingBtn);
   console.log('PASS 7: 同一轮多个 turn 聚合为一个胶囊（整轮 token/用时/命中/结束时间），弹窗与轮数同步');
 
+  // PASS 8: 同一轮多个 a-msg 容器只在最后一个容器上显示胶囊，不重复
+  const t4ElA = new El('div'); t4ElA.className = 'a-msg turn-anchor';
+  t4ElA.setAttribute('data-turn-id', 'dddddddd-1111-2222-3333-444444444444:0');
+  const t4ElB = new El('div'); t4ElB.className = 'a-msg turn-anchor';
+  t4ElB.setAttribute('data-turn-id', 'eeeeeeee-1111-2222-3333-444444444444:0');
+  document.body.appendChild(t4ElA);
+  document.body.appendChild(t4ElB);
+  ws.emit({
+    session_id: 'session_A',
+    turns: [
+      {
+        turn_id: 't_multi_1', id: 'msg_dddd', ordinal: 13, turn_number: 13,
+        started_at: '2026-01-03T00:02:00.000Z', ended_at: '2026-01-03T00:02:20.000Z', status: 'ended',
+        continuation: 'background',
+        usage: rUsage(100, 400, 100),
+        steps: [{ index: 1, started_at: '2026-01-03T00:02:00.000Z', ended_at: '2026-01-03T00:02:20.000Z', usage: rUsage(100, 400, 100) }],
+        items: [
+          { type: 'user_message', item_id: 'msg_dddd0001', placement: 'opener', prompt_ids: ['msg_dddd0001'] },
+          { type: 'assistant_message', item_id: 'dddddddd-1111-2222-3333-444444444444:0' },
+        ],
+      },
+      {
+        turn_id: 't_multi_2', ordinal: 14, turn_number: 14,
+        started_at: '2026-01-03T00:02:30.000Z', ended_at: '2026-01-03T00:02:50.000Z', status: 'ended',
+        continuation: 'none',
+        usage: rUsage(100, 300, 100),
+        steps: [{ index: 1, started_at: '2026-01-03T00:02:30.000Z', ended_at: '2026-01-03T00:02:50.000Z', usage: rUsage(100, 300, 100) }],
+        items: [{ type: 'assistant_message', item_id: 'eeeeeeee-1111-2222-3333-444444444444:0' }],
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(t4ElA.querySelectorAll('.kts-pill').length, 0, '同轮较早的容器不应重复挂胶囊');
+  const t4Pill = t4ElB.querySelectorAll('.kts-pill');
+  assert.equal(t4Pill.length, 1, '整轮胶囊只应挂在最后一个容器上');
+  assert.ok(t4Pill[0].textContent.includes('1.1k tok'), '胶囊应显示整轮 token 合计: ' + t4Pill[0].textContent);
+  assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('5 轮 10 步'), '状态条轮数与步数应增加 1 轮 2 步');
+  console.log('PASS 8: 同一轮多个 a-msg 容器只在最后一个容器上挂胶囊，不重复显示');
+
   console.log('\n全部测试通过。');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
