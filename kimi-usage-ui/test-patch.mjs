@@ -317,18 +317,19 @@ try {
   await new Promise((r) => setTimeout(r, 900));
   const t3Pill = t3El.querySelectorAll('.kts-pill');
   assert.equal(t3Pill.length, 1, '整轮应只挂 1 个胶囊');
-  const dEnd = new Date('2026-01-03T00:01:50.000Z');
+  // t_round_1 + t_round_2 是同一轮（continuation: background）；t_round_3（continuation: none）是独立的下一轮
+  const dEnd = new Date('2026-01-03T00:01:10.000Z');
   const expClock = String(dEnd.getHours()).padStart(2, '0') + ':' + String(dEnd.getMinutes()).padStart(2, '0');
-  assert.ok(t3Pill[0].textContent.includes('3.3k tok'), '胶囊应显示整轮 token 合计: ' + t3Pill[0].textContent);
-  assert.ok(t3Pill[0].textContent.includes('用时 1分50秒'), '胶囊应显示整轮墙钟用时: ' + t3Pill[0].textContent);
-  assert.ok(t3Pill[0].textContent.includes('命中 86.21%'), '胶囊应显示整轮缓存命中: ' + t3Pill[0].textContent);
+  assert.ok(t3Pill[0].textContent.includes('2.3k tok'), '胶囊应显示整轮 token 合计(round_1+round_2): ' + t3Pill[0].textContent);
+  assert.ok(t3Pill[0].textContent.includes('用时 1分10秒'), '胶囊应显示整轮墙钟用时: ' + t3Pill[0].textContent);
+  assert.ok(t3Pill[0].textContent.includes('命中 85.00%'), '胶囊应显示整轮缓存命中: ' + t3Pill[0].textContent);
   assert.ok(t3Pill[0].textContent.includes('· ' + expClock), '胶囊时间应显示整轮结束时刻 ' + expClock + ': ' + t3Pill[0].textContent);
-  assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('4 轮 8 步'), '状态条轮数应按用户轮分组统计');
+  assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('5 轮 8 步'), '状态条轮数应按用户轮分组统计（continuation none 独立成轮）');
   t3Pill[0].listeners.click[0].call(t3Pill[0], { stopPropagation() {} });
   const roundCards = document.body.querySelectorAll('.kts-card');
-  assert.ok(roundCards.length === 1 && roundCards[0].innerHTML.includes('3,300 tok') && roundCards[0].innerHTML.includes('2,900 tok'), '弹窗应显示整轮用量分解');
+  assert.ok(roundCards.length === 1 && roundCards[0].innerHTML.includes('2,300 tok') && roundCards[0].innerHTML.includes('2,000 tok'), '弹窗应显示整轮用量分解');
   fireDocPointerDown(underlyingBtn);
-  console.log('PASS 7: 同一轮多个 turn 聚合为一个胶囊（整轮 token/用时/命中/结束时间），弹窗与轮数同步');
+  console.log('PASS 7: 同一轮多个 turn（continuation turn/background）聚合为一个胶囊（整轮 token/用时/命中/结束时间），continuation none 独立成新轮');
 
   // PASS 8: 同一轮多个 a-msg 容器只在最后一个容器上显示胶囊，不重复
   const t4ElA = new El('div'); t4ElA.className = 'a-msg turn-anchor';
@@ -354,7 +355,7 @@ try {
       {
         turn_id: 't_multi_2', ordinal: 14, turn_number: 14,
         started_at: '2026-01-03T00:02:30.000Z', ended_at: '2026-01-03T00:02:50.000Z', status: 'ended',
-        continuation: 'none',
+        continuation: 'background',
         usage: rUsage(100, 300, 100),
         steps: [{ index: 1, started_at: '2026-01-03T00:02:30.000Z', ended_at: '2026-01-03T00:02:50.000Z', usage: rUsage(100, 300, 100) }],
         items: [{ type: 'assistant_message', item_id: 'eeeeeeee-1111-2222-3333-444444444444:0' }],
@@ -366,8 +367,90 @@ try {
   const t4Pill = t4ElB.querySelectorAll('.kts-pill');
   assert.equal(t4Pill.length, 1, '整轮胶囊只应挂在最后一个容器上');
   assert.ok(t4Pill[0].textContent.includes('1.1k tok'), '胶囊应显示整轮 token 合计: ' + t4Pill[0].textContent);
-  assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('5 轮 10 步'), '状态条轮数与步数应增加 1 轮 2 步');
+  assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('6 轮 10 步'), '状态条轮数与步数应增加 1 轮 2 步');
   console.log('PASS 8: 同一轮多个 a-msg 容器只在最后一个容器上挂胶囊，不重复显示');
+
+  // PASS 9: 真实 Kimi v2.11 实时帧协议回归
+  // turn.started/ended 的 turn 不含 items；步骤 usage 走 turn.updated.step；
+  // item.updated 的 set.debug 重复携带该步 usage + timing；item.* 帧才带 item_id/step_index。
+  // 旧问题：debug usage 被当成额外一步累加（u_0）；新轮缺 opener/continuation=none 被并入上一轮；
+  // 旧/新容器胶囊数值互相污染或停在进行中。
+  rowA.className = 'se';
+  const rowC = new El('div'); rowC.className = 'se on'; rowC.setAttribute('data-session-id', 'session_C');
+  document.body.appendChild(rowC);
+  for (const fn of docListeners.click || []) fn({});
+  await new Promise((r) => setTimeout(r, 900));
+
+  const c1El = new El('div'); c1El.className = 'a-msg turn-anchor';
+  c1El.setAttribute('data-turn-id', 'cccc0000-0000-0000-0000-000000000000:0');
+  document.body.appendChild(c1El);
+  ws.emit({
+    session_id: 'session_C',
+    turns: [{
+      turn_id: 't_cA', ordinal: 1, kind: 'agent', status: 'ended', outcome: 'completed', turn_number: 1,
+      started_at: '2026-01-05T00:00:00.000Z', ended_at: '2026-01-05T00:00:10.000Z', duration_ms: 10000,
+      continuation: 'none',
+      usage: rUsage(100, 900, 100),
+      steps: [{ index: 1, outcome: 'completed', started_at: '2026-01-05T00:00:00.000Z', ended_at: '2026-01-05T00:00:10.000Z', finish_reason: 'end_turn', usage: rUsage(100, 900, 100) }],
+      items: [
+        { type: 'user_message', item_id: 'msg_c000', placement: 'opener', origin: { kind: 'user' }, prompt_ids: ['msg_c000'] },
+        { type: 'assistant_message', item_id: 'cccc0000-0000-0000-0000-000000000000:0', step_index: 1, text: 'old reply' },
+      ],
+    }],
+  });
+  await new Promise((r) => setTimeout(r, 900));
+  let c1Pill = c1El.querySelectorAll('.kts-pill');
+  assert.equal(c1Pill.length, 1, '旧轮容器应有 1 个胶囊');
+  assert.ok(c1Pill[0].textContent.includes('用量 1.1k tok') && c1Pill[0].textContent.includes('用时 10秒') && c1Pill[0].textContent.includes('命中 90.00%'), '旧轮胶囊初始值错误: ' + c1Pill[0].textContent);
+  const oldLabel = c1Pill[0].textContent;
+
+  const liveFrame = (type, extra) => Object.assign({ type, session_id: 'session_C', agent_id: 'main' }, extra);
+  const cStep1 = { index: 1, outcome: 'completed', started_at: '2026-01-05T00:01:00.000Z', ended_at: '2026-01-05T00:01:05.000Z', finish_reason: 'tool_use', usage: rUsage(10, 90, 5) };
+  const cStep2 = { index: 2, outcome: 'completed', started_at: '2026-01-05T00:01:05.000Z', ended_at: '2026-01-05T00:01:10.000Z', finish_reason: 'end_turn', usage: rUsage(1, 9, 2) };
+  ws.emit(liveFrame('turn.started', { turn: { turn_id: 't_cB', ordinal: 2, kind: 'agent', status: 'running', turn_number: 2, started_at: '2026-01-05T00:01:00.000Z', steps: [] } }));
+  ws.emit(liveFrame('item.started', { turn_id: 't_cB', item: { type: 'user_message', item_id: 'msg_c111', status: 'ended', placement: 'opener', origin: { kind: 'user' }, prompt_ids: ['msg_c111'] } }));
+  ws.emit(liveFrame('item.started', { turn_id: 't_cB', item: { type: 'tool_call', item_id: 'call_c1', step_index: 1, status: 'running', name: 'Bash' } }));
+  ws.emit(liveFrame('turn.updated', { turn_id: 't_cB', step: cStep1 }));
+  ws.emit(liveFrame('item.updated', { turn_id: 't_cB', item_id: 'call_c1', set: { debug: { finish_reason: 'tool_use', usage: rUsage(10, 90, 5), timing: { first_token_ms: 1000, stream_ms: 2000 } } } }));
+
+  const c2El = new El('div'); c2El.className = 'a-msg turn-anchor';
+  c2El.setAttribute('data-turn-id', 'bbbb1111-0000-0000-0000-000000000000:0');
+  document.body.appendChild(c2El);
+  await new Promise((r) => setTimeout(r, 900));
+  c1Pill = c1El.querySelectorAll('.kts-pill');
+  let c2Pill = c2El.querySelectorAll('.kts-pill');
+  assert.equal(c1Pill.length, 1, '新一轮进行中时旧轮胶囊应仍为 1 个');
+  assert.equal(c1Pill[0].textContent, oldLabel, '新一轮进行中不应改动旧轮胶囊: ' + c1Pill[0].textContent);
+  assert.equal(c2Pill.length, 1, '新轮容器应出现 1 个胶囊');
+  assert.ok(c2Pill[0].textContent.includes('用量 105 tok'), '新轮进行中应只算一次 step1 用量 105 tok（debug 不得重复计入）: ' + c2Pill[0].textContent);
+  assert.ok(c2Pill[0].textContent.includes('进行中') && c2Pill[0].textContent.includes('命中 90.00%'), '新轮进行中胶囊状态/命中错误: ' + c2Pill[0].textContent);
+
+  ws.emit(liveFrame('turn.updated', { turn_id: 't_cB', step: cStep2 }));
+  ws.emit(liveFrame('item.ended', { turn_id: 't_cB', item: { type: 'assistant_message', item_id: 'bbbb1111-0000-0000-0000-000000000000:0', step_index: 2, status: 'ended', outcome: 'completed', created_at: '2026-01-05T00:01:10.000Z', text: 'new reply' } }));
+  ws.emit(liveFrame('item.updated', { turn_id: 't_cB', item_id: 'bbbb1111-0000-0000-0000-000000000000:0', set: { debug: { finish_reason: 'end_turn', usage: rUsage(1, 9, 2), timing: { first_token_ms: 500, stream_ms: 1000 } } } }));
+  ws.emit(liveFrame('turn.ended', { turn: { turn_id: 't_cB', ordinal: 2, kind: 'agent', status: 'ended', outcome: 'completed', turn_number: 2, started_at: '2026-01-05T00:01:00.000Z', ended_at: '2026-01-05T00:01:10.000Z', duration_ms: 10000, continuation: 'none', usage: rUsage(11, 99, 7), steps: [cStep1, cStep2] } }));
+  await new Promise((r) => setTimeout(r, 900));
+
+  c1Pill = c1El.querySelectorAll('.kts-pill');
+  c2Pill = c2El.querySelectorAll('.kts-pill');
+  assert.equal(c1Pill.length, 1, '新轮结束后旧轮胶囊应保持 1 个');
+  assert.ok(c1Pill[0].textContent.includes('用量 1.1k tok') && c1Pill[0].textContent.includes('用时 10秒'), '新轮结束后旧轮胶囊不应被新一轮用量/时间污染: ' + c1Pill[0].textContent);
+  assert.equal(c2Pill.length, 1, '新轮容器应保持 1 个胶囊');
+  assert.ok(c2Pill[0].textContent.includes('用量 117 tok'), '新轮胶囊应显示 117 tok（step1 105 + step2 12）: ' + c2Pill[0].textContent);
+  assert.ok(c2Pill[0].textContent.includes('用时 10秒'), '新轮胶囊应显示已完成用时 10秒: ' + c2Pill[0].textContent);
+  assert.ok(c2Pill[0].textContent.includes('命中 90.00%'), '新轮胶囊命中率应为 90.00%: ' + c2Pill[0].textContent);
+  assert.ok(!c2Pill[0].textContent.includes('进行中'), '新轮结束后不应停在"进行中": ' + c2Pill[0].textContent);
+  const cEnd = new Date('2026-01-05T00:01:10.000Z');
+  const cClock = String(cEnd.getHours()).padStart(2, '0') + ':' + String(cEnd.getMinutes()).padStart(2, '0');
+  assert.ok(c2Pill[0].textContent.includes('· ' + cClock), '新轮胶囊时间应为结束时刻 ' + cClock + ': ' + c2Pill[0].textContent);
+  const cBar = document.querySelector('.kts-statusbar').innerHTML;
+  assert.ok(cBar.includes('2 轮 3 步'), '状态条应显示 2 轮 3 步: ' + cBar);
+  assert.ok(cBar.includes('1.2k tok · 缓存命中 90.00%'), '状态条总量/命中应正确: ' + cBar);
+  c2Pill[0].listeners.click[0].call(c2Pill[0], { stopPropagation() {} });
+  const c2Card = document.body.querySelectorAll('.kts-card');
+  assert.ok(c2Card.length === 1 && c2Card[0].innerHTML.includes('117 tok') && c2Card[0].innerHTML.includes('99 tok') && c2Card[0].innerHTML.includes('90.00%'), '新轮弹窗用量分解错误');
+  fireDocPointerDown(underlyingBtn);
+  console.log('PASS 9: 真实实时帧（无 items 的 turn 帧 + step 嵌套 + item.updated debug）下旧轮不被污染、debug usage 不重复计、新轮胶囊正确收尾');
 
   console.log('\n全部测试通过。');
 } finally {

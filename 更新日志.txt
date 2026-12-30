@@ -152,6 +152,46 @@ v2.8 —— 修复与其它 boot.js 补丁共存时整块失效，以及同轮�
   上保留胶囊，其余容器上的重复胶囊自动移除。
 - 测试新增 PASS 8：同轮两个 a-msg 容器只在最后一个挂胶囊、状态条轮/步数正确。
 
+v2.9 —— 修复实时流式下旧轮胶囊被污染、新轮胶囊停在过期"进行中/命中 0%"、debug usage 重复计
+- 问题（用户反馈：发消息前旧胶囊是 5.87M / 8分34秒 / 99.31% / 22:53，
+  新轮结束后旧胶囊变成 6.38M / 793分26秒 / 96.64% / 11:58，
+  新回复胶囊停在 343.5k / 进行中 / 0.00% / 11:58 不再更新）：
+  1. 分组把 continuation:"none" 当成"续接上一轮"。实时轮只有 turn.ended 才带
+     continuation，且新用户轮是 "none"；旧逻辑只判断 continuation !== undefined，
+     于是新用户轮被并进上一轮，旧胶囊变成两轮之和（时长跨 14 小时 → 793分26秒，
+     结束时刻变成新轮 11:58，命中率被拉低到 96.64%）。
+  2. item.updated 的 set.debug.usage 被当成额外一步计入。scan() 递归进 debug 对象后
+     把 debug.usage 也当步骤写入 turn.steps，且实时帧链上没有 step_index，
+     所有 debug 都落到 key 'u_0'，把最后一步的 usage 重复累加进轮次
+     （新轮 step1+step2+u_0(step2) → 数字翻倍、命中算出 0%）。
+     历史快照里 debug 落在已有 step 上时还会把该步 started_at/ended_at 覆盖成空。
+  3. 实时 item 帧没有注册 item_id 别名，也没有记录 opener/step_index，新容器只能靠
+     顺序兜底先挂上未完成态；turn.ended 后该轮被并进旧组，新容器匹配不到目标，
+     清理分支又因 byTurn 命中而保留旧胶囊 → 过期标签（343.5k/进行中/0.00%）永久残留。
+- 修复：
+  1. computeSummary 分组改为只有 continuation 为 "turn"/"background" 才并入当前轮，
+     "none" 或缺失都视为独立用户轮。
+  2. scan() 遇到 debug 字段不再递归计入步骤，改为 captureDebugTiming()：
+     只取 timing（first_token_ms / stream_ms）和 debug.usage 的 output 写到该步的
+     timings（step 取当前 step_index，没有则用 item_id→step_index 映射），
+     不再累加 debug.usage；步骤时间戳也不再被覆盖。
+  3. scan() 对实时 item 帧注册 turn 别名（item_id / prompt_ids）、记录
+     item_id→step_index 映射、识别 user_message/opener 标记 hasOpener。
+  4. render() 清理分支：当胶囊绑定的轮已由别的容器显示（或绑定轮不存在）时，
+     删除这个陈旧胶囊。
+- 测试：
+  - PASS 7 断言按新语义更新：continuation "none" 的 turn 独立成新轮；后台续接
+    （"background"）仍并入当前轮。
+  - PASS 9 新增真实实时帧协议回归：无 items 的 turn.started/turn.updated、
+    item.started/ended、item.updated set.debug、turn.ended(continuation "none")，
+    断言旧轮胶囊不被污染、debug usage 不重复计、新轮胶囊进行中→收尾数据正确、
+    状态条轮/步与弹窗内容正确。
+  - node test-patch.mjs 九组测试全部通过；用 git 上一版 injected.js 跑同一测试，
+    PASS 7 即失败（旧逻辑把独立轮并入上轮），对照有效。
+  - 本机实测（headless 打开真实会话页）：旧轮胶囊 9.19M / 8分52秒 / 97.46% / 12:07，
+    当前进行中轮胶囊实时显示 6.79M / 进行中 / 99.32% / 12:07，无页面错误；
+    等待页面重新加载（turns 快照路径）结果同样正确。
+
 
 【B. kimi-usage-asar 后端缓存解析补丁】
 ---------------------------------------
@@ -203,14 +243,16 @@ v2.3 —— 随 kimi-usage-ui v2.5 修复同步更新压缩包与 GitHub 仓库�
 v2.4 —— 随 kimi-usage-ui v2.6 修复同步更新压缩包与 GitHub 仓库。
 v2.5 —— 随 kimi-usage-ui v2.7 整轮聚合同步更新压缩包与 GitHub 仓库。
 v2.6 —— 随 kimi-usage-ui v2.8 修复同步更新压缩包与 GitHub 仓库。
+v2.7 —— 随 kimi-usage-ui v2.9 修复同步更新压缩包与 GitHub 仓库。
 
 
 【当前验证结果】
 ----------------
-- kimi-usage-ui：node test-patch.mjs 八组测试全部通过（apply 幂等、原版备份、
+- kimi-usage-ui：node test-patch.mjs 九组测试全部通过（apply 幂等、原版备份、
   restore 哈希 100% 还原、统计计算、UUID 映射、20 次弹窗开关防遮挡、三个弹窗内容、
   新一轮开始时不会显示上一轮用量、反复切换会话胶囊与状态条正确、同一轮多个 turn 聚合成
-  一个胶囊并显示整轮结束时刻、同一轮多个 a-msg 容器只保留最后一个胶囊）。
+  一个胶囊并显示整轮结束时刻、同一轮多个 a-msg 容器只保留最后一个胶囊、
+  真实实时帧下旧轮不被污染 + debug usage 不重复计 + 新轮胶囊正确收尾）。
 - kimi-usage-asar：node test-patch.mjs 五组测试全部通过（apply 幂等、5 种 usage 语义、
   restore 哈希 100% 还原、通用结构兜底等长且可逆）。
 - 本机补丁状态：两个补丁均为"已打补丁"，原版备份完好（SHA256 可核对）。

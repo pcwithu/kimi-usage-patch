@@ -250,9 +250,9 @@
         if (Number.isFinite(an) && Number.isFinite(bn) && an !== bn) return an - bn;
         return (a.startMs || 0) - (b.startMs || 0);
       });
-      // Group turns into user rounds: a user_message opener starts a round, any
-      // following turn that carries a continuation flag belongs to that round.
-      // Turns without continuation metadata (legacy/partial payloads) stay standalone.
+      // Group turns into user rounds: a user_message opener starts a round, and
+      // only a real continuation ("turn"/"background") joins the previous round.
+      // continuation "none" or missing metadata is an independent user round.
       var groups = [];
       var curGroup = null;
       for (var gi = 0; gi < turns.length; gi++) {
@@ -260,7 +260,8 @@
         var gt = sess.turns[gc.turnId];
         var gOpener = !!(gt && gt.hasOpener);
         var gCont = gt ? gt.continuation : undefined;
-        if (!curGroup || gOpener || gCont === undefined) {
+        var gContinues = gCont === 'turn' || gCont === 'background';
+        if (!curGroup || gOpener || !gContinues) {
           curGroup = [];
           groups.push(curGroup);
         }
@@ -288,11 +289,32 @@
       };
     }
 
+    // item.debug / item.updated set.debug repeats the step's own usage (already
+    // counted by turn.updated / turn snapshot steps) and only adds diagnostic
+    // timing. Use the timing for TPS/TTFT, never count the debug usage again.
+    function captureDebugTiming(cSid, cTid, cStep, cItemId, dbg) {
+      if (cSid === undefined || cSid === null || cTid === undefined || cTid === null) return;
+      var tm = dbg.timing;
+      if (!tm || typeof tm !== 'object') return;
+      var sess = getSession(cSid);
+      var t = getTurn(sess, cTid);
+      var stepKey = (cStep !== undefined && cStep !== null) ? String(cStep) : '';
+      if (!stepKey && cItemId && t.itemStep && t.itemStep[cItemId] !== undefined) stepKey = String(t.itemStep[cItemId]);
+      if (!stepKey) return;
+      var firstMs = tm.first_token_ms !== undefined ? Number(tm.first_token_ms) : null;
+      var streamMs = tm.stream_ms !== undefined ? Number(tm.stream_ms) : null;
+      if (!Number.isFinite(firstMs)) firstMs = null;
+      if (!Number.isFinite(streamMs)) streamMs = null;
+      if (firstMs === null && streamMs === null) return;
+      var u = normUsage(dbg.usage);
+      t.timings[stepKey] = { firstMs: firstMs, streamMs: streamMs, output: u ? u.output : 0 };
+    }
+
     var budget = 0;
     function scan(val, ctx, depth) {
       if (val === null || typeof val !== 'object' || depth > 32) return;
       if (++budget > 100000) return;
-      var cSid = ctx.sessionId, cTid = ctx.turnId, cStep = ctx.stepIndex;
+      var cSid = ctx.sessionId, cTid = ctx.turnId, cStep = ctx.stepIndex, cItemId = ctx.itemId;
       if (typeof val.session_id === 'string') cSid = val.session_id;
       else if (typeof val.sessionId === 'string') cSid = val.sessionId;
       if (val.turn_id !== undefined && val.turn_id !== null) cTid = val.turn_id;
@@ -300,9 +322,10 @@
       if (val.step_index !== undefined && val.step_index !== null) cStep = val.step_index;
       else if (val.step !== undefined && typeof val.step === 'number') cStep = val.step;
       else if (val.index !== undefined && typeof val.index === 'number' && val.usage) cStep = val.index;
+      if (typeof val.item_id === 'string') cItemId = val.item_id;
 
       if (Array.isArray(val)) {
-        for (var i = 0; i < val.length; i++) scan(val[i], { sessionId: cSid, turnId: cTid, stepIndex: cStep }, depth + 1);
+        for (var i = 0; i < val.length; i++) scan(val[i], { sessionId: cSid, turnId: cTid, stepIndex: cStep, itemId: cItemId }, depth + 1);
         return;
       }
 
@@ -336,18 +359,44 @@
           if (st) t.startMs = t.startMs ? Math.min(t.startMs, st) : st;
           noteActiveSession(cSid);
         }
+        // Live frames (turn.started/ended carry no items; items arrive through
+        // item.started/ended/updated): learn item aliases, opener flags and
+        // item_id -> step_index so the DOM container matches the right turn.
+        if (cTid !== undefined && cTid !== null) {
+          var isItemLike = typeof val.item_id === 'string' || val.type === 'user_message' || val.kind === 'user_message' || val.placement === 'opener';
+          if (isItemLike) {
+            var itTurn = getTurn(sess, cTid);
+            if (typeof val.item_id === 'string') {
+              registerAlias(sess, itTurn, val.item_id);
+              harvestUuidFromValue(sess, itTurn, val.item_id);
+              if (typeof val.step_index === 'number') {
+                if (!itTurn.itemStep) itTurn.itemStep = Object.create(null);
+                itTurn.itemStep[val.item_id] = val.step_index;
+              }
+            }
+            if (val.type === 'user_message' || val.kind === 'user_message' || val.placement === 'opener') itTurn.hasOpener = true;
+          }
+          if (Array.isArray(val.prompt_ids)) {
+            var ptTurn = getTurn(sess, cTid);
+            for (var pj = 0; pj < val.prompt_ids.length; pj++) registerAlias(sess, ptTurn, val.prompt_ids[pj]);
+          }
+        }
       }
 
       for (var k in val) {
         if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
         if (k === 'text' || k === 'argsRaw' || k === 'system_prompt') continue;
         var v = val[k];
-        if (v && typeof v === 'object') scan(v, { sessionId: cSid, turnId: cTid, stepIndex: cStep }, depth + 1);
+        if (k === 'debug') {
+          if (v && typeof v === 'object' && !Array.isArray(v)) captureDebugTiming(cSid, cTid, cStep, cItemId, v);
+          continue;
+        }
+        if (v && typeof v === 'object') scan(v, { sessionId: cSid, turnId: cTid, stepIndex: cStep, itemId: cItemId }, depth + 1);
       }
     }
 
     function handleJson(j) {
-      try { budget = 0; scan(j, { sessionId: null, turnId: null, stepIndex: null }, 0); scheduleRender(); } catch (e) { window.__ktsLastError = String(e && (e.stack || e)); }
+      try { budget = 0; scan(j, { sessionId: null, turnId: null, stepIndex: null, itemId: null }, 0); scheduleRender(); } catch (e) { window.__ktsLastError = String(e && (e.stack || e)); }
     }
     function tryParseText(txt) {
       if (!txt || typeof txt !== 'string') return;
@@ -611,7 +660,15 @@
           if (existing) {
             var boundTid = existing.getAttribute('data-kts-bound-turn');
             var boundSess = existing.getAttribute('data-kts-bound-sess');
-            if ((boundSess && boundSess !== activeSessionId) || !boundTid || !byTurn[boundTid]) existing.remove();
+            if ((boundSess && boundSess !== activeSessionId) || !boundTid || !byTurn[boundTid]) {
+              existing.remove();
+            } else {
+              // The bound turn/round may now be displayed on another container
+              // (e.g. a round got merged); drop the stale pill here.
+              var boundRound = byRound[boundTid] || byTurn[boundTid];
+              var boundKey = (boundRound.roundTurnIds ? 'R:' : 'T:') + boundRound.turnId;
+              if (lastIdxByRound[boundKey] !== undefined && lastIdxByRound[boundKey] !== j) existing.remove();
+            }
           }
           continue;
         }
