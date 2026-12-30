@@ -111,9 +111,17 @@ try {
   }
   const store = {};
   const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+  let fetchHandler = null;
+  const fetchCalls = [];
+  const fetchStub = (input, init) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    fetchCalls.push({ url, init });
+    if (fetchHandler) { const r = fetchHandler(url, init); if (r) return r; }
+    return Promise.resolve({ headers: { get: () => '' } });
+  };
   const win = {
     WebSocket: FakeWS, localStorage, innerWidth: 1400, innerHeight: 900,
-    fetch: () => Promise.resolve({ headers: { get: () => '' } }),
+    fetch: fetchStub,
     setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id), setInterval: () => 1,
     MutationObserver: class { constructor() {} observe() {} },
   };
@@ -451,6 +459,82 @@ try {
   assert.ok(c2Card.length === 1 && c2Card[0].innerHTML.includes('117 tok') && c2Card[0].innerHTML.includes('99 tok') && c2Card[0].innerHTML.includes('90.00%'), '新轮弹窗用量分解错误');
   fireDocPointerDown(underlyingBtn);
   console.log('PASS 9: 真实实时帧（无 items 的 turn 帧 + step 嵌套 + item.updated debug）下旧轮不被污染、debug usage 不重复计、新轮胶囊正确收尾');
+
+  // PASS 10: 初始 turns 页只含最近 turn（has_more=true）；插件用页面捕获的 Authorization
+  // 自动翻页补全更早历史；Token 用量=全会话总量，并区分 页面已加载 / 更早历史。
+  fetchCalls.length = 0;
+  rowC.className = 'se';
+  const rowD = new El('div'); rowD.className = 'se on'; rowD.setAttribute('data-session-id', 'session_D');
+  document.body.appendChild(rowD);
+  for (const fn of docListeners.click || []) fn({});
+  await new Promise((r) => setTimeout(r, 900));
+
+  const d1El = new El('div'); d1El.className = 'a-msg turn-anchor';
+  d1El.setAttribute('data-turn-id', 'dddd0000-0000-0000-0000-000000000000:0');
+  document.body.appendChild(d1El);
+  ws.emit({
+    session_id: 'session_D', agent_id: 'main', has_more: true,
+    turns: [{
+      turn_id: 't_d1', ordinal: 10, kind: 'agent', status: 'ended', outcome: 'completed', turn_number: 1,
+      started_at: '2026-01-06T00:00:00.000Z', ended_at: '2026-01-06T00:00:10.000Z', duration_ms: 10000,
+      continuation: 'none', usage: rUsage(100, 900, 50),
+      steps: [{ index: 1, outcome: 'completed', started_at: '2026-01-06T00:00:00.000Z', ended_at: '2026-01-06T00:00:10.000Z', finish_reason: 'end_turn', usage: rUsage(100, 900, 50) }],
+      items: [
+        { type: 'user_message', item_id: 'msg_d000', placement: 'opener', origin: { kind: 'user' }, prompt_ids: ['msg_d000'] },
+        { type: 'assistant_message', item_id: 'dddd0000-0000-0000-0000-000000000000:0', step_index: 1, text: 'latest reply', attachments: [{ ordinal: 1, name: 'pic.png' }] },
+      ],
+    }],
+  });
+  // 模拟应用自身的 API 请求：插件从 Authorization 头学习鉴权
+  win.fetch('/api/v1/auth', { headers: { Authorization: 'Bearer test-token-123' } });
+
+  const mkHistTurn = (ord, u) => ({ turn_id: 't_d_h' + ord, ordinal: ord, status: 'ended', continuation: 'none', usage: u, steps: [{ index: 1, usage: u }], items: [] });
+  const histPages = {
+    10: { turns: [mkHistTurn(9, rUsage(0, 100, 5)), mkHistTurn(8, rUsage(0, 100, 5)), mkHistTurn(7, rUsage(20, 80, 10)), mkHistTurn(6, rUsage(0, 100, 5)), mkHistTurn(5, rUsage(10, 90, 5))], has_more: true },
+    5: { turns: [mkHistTurn(4, rUsage(10, 90, 10)), mkHistTurn(3, rUsage(10, 90, 10)), mkHistTurn(2, rUsage(10, 90, 10)), mkHistTurn(1, rUsage(10, 90, 10)), mkHistTurn(0, rUsage(10, 90, 10))], has_more: false },
+  };
+  fetchHandler = (url) => {
+    const m = String(url).match(/\/api\/v1\/sessions\/session_D\/agents\/main\/turns\?.*before_ordinal=(\d+)/);
+    if (!m) return null;
+    const page = histPages[m[1]] || { turns: [], has_more: false };
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ code: 0, msg: 'success', data: page }),
+      clone() { return { text: () => Promise.resolve('') }; },
+    });
+  };
+  await new Promise((r) => setTimeout(r, 1600));
+
+  const histCalls = fetchCalls.filter((c) => c.url.includes('/api/v1/sessions/session_D/agents/main/turns'));
+  assert.equal(histCalls.length, 2, '应翻页 2 次取完更早历史: ' + JSON.stringify(histCalls.map((c) => c.url)));
+  assert.ok(histCalls[0].url.includes('before_ordinal=10') && histCalls[1].url.includes('before_ordinal=5'), '翻页游标应沿最早 ordinal 前进: ' + histCalls.map((c) => c.url).join(' | '));
+  assert.equal(histCalls[0].init.headers.Authorization, 'Bearer test-token-123', '翻页请求应复用页面捕获的 Authorization');
+
+  const dPill = d1El.querySelectorAll('.kts-pill');
+  assert.equal(dPill.length, 1, '已加载轮容器应只有 1 个胶囊');
+  assert.ok(dPill[0].textContent.includes('用量 1.1k tok') && dPill[0].textContent.includes('命中 90.00%'), '胶囊仍只显示该轮用量: ' + dPill[0].textContent);
+  const dBarEl = document.querySelector('.kts-statusbar');
+  const dBar = dBarEl.innerHTML;
+  assert.ok(dBar.includes('2.1k tok · 缓存命中 91.00%'), '状态条应显示全会话总量/命中: ' + dBar);
+  assert.ok(dBar.includes('1 轮 1 步'), '轮/步等时长指标仍来自已加载轮次: ' + dBar);
+
+  dBarEl.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'tok'); c.parentElement = dBarEl; return c; })() });
+  let dCards = document.body.querySelectorAll('.kts-card');
+  assert.equal(dCards.length, 1, '应打开 Token 用量卡片');
+  const dTokHtml = dCards[0].innerHTML;
+  assert.ok(dTokHtml.includes('2,130 tok') && dTokHtml.includes('91.00%') && dTokHtml.includes('180 tok') && dTokHtml.includes('1,820 tok') && dTokHtml.includes('130 tok'), 'Token 用量应为全会话合计（已加载 1050 + 更早历史 1080）: ' + dTokHtml);
+  assert.ok(dTokHtml.includes('页面已加载') && dTokHtml.includes('1 个 turn · 1,050 tok') && dTokHtml.includes('更早历史') && dTokHtml.includes('10 个 turn · 1,080 tok'), '应区分页面已加载与更早历史: ' + dTokHtml);
+  fireDocPointerDown(underlyingBtn);
+
+  dBarEl.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'sess'); c.parentElement = dBarEl; return c; })() });
+  dCards = document.body.querySelectorAll('.kts-card');
+  assert.ok(dCards.length === 1 && dCards[0].innerHTML.includes('会话统计') && dCards[0].innerHTML.includes('页面已加载的 1 个 turn'), '会话统计卡片应标注统计范围: ' + dCards[0].innerHTML);
+  fireDocPointerDown(underlyingBtn);
+
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(fetchCalls.filter((c) => c.url.includes('/api/v1/sessions/session_D/agents/main/turns')).length, 2, '历史补全完成后不应重复翻页');
+  console.log('PASS 10: has_more 时自动翻页补全会话历史，Token 用量=全会话总量并区分页面已加载/更早历史，不重复翻页');
 
   console.log('\n全部测试通过。');
 } finally {

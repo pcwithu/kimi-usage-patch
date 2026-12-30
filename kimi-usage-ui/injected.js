@@ -51,6 +51,25 @@
     var activeSessionId = null;
     var rawFrameSample = null;
     var fetchLog = [];
+    var httpAuth = null;
+
+    // The page authenticates its own API calls with an Authorization header;
+    // remember it so the history pager can reuse it (same origin, same tab).
+    function learnAuthHeader(input, init) {
+      try {
+        var a = null, h = init && init.headers;
+        if (h) {
+          if (typeof h.get === 'function') a = h.get('authorization');
+          else if (Array.isArray(h)) {
+            for (var i = 0; i < h.length; i++) if (h[i] && String(h[i][0]).toLowerCase() === 'authorization') { a = h[i][1]; break; }
+          } else {
+            for (var k in h) if (Object.prototype.hasOwnProperty.call(h, k) && k.toLowerCase() === 'authorization') { a = h[k]; break; }
+          }
+        }
+        if (!a && input && typeof input === 'object' && input.headers && typeof input.headers.get === 'function') a = input.headers.get('authorization');
+        if (a && typeof a === 'string') httpAuth = a;
+      } catch (e) {}
+    }
 
     function domActiveSession() {
       try {
@@ -75,7 +94,11 @@
     function getSession(sid) {
       sid = String(sid || 'default');
       if (!sessions[sid]) {
-        sessions[sid] = { id: sid, turns: Object.create(null), idMap: Object.create(null), uuidMap: Object.create(null), contextTokens: null, contextLimit: null, lastUpdate: Date.now() };
+        sessions[sid] = {
+          id: sid, turns: Object.create(null), idMap: Object.create(null), uuidMap: Object.create(null), contextTokens: null, contextLimit: null, lastUpdate: Date.now(),
+          agentId: 'main', hasMore: false, earliestOrdinal: null,
+          hist: { state: 'idle', pages: 0, turns: Object.create(null), lastTryAt: 0, error: null },
+        };
       }
       return sessions[sid];
     }
@@ -280,13 +303,104 @@
         streamMsAll += c.streamMs; outForTpsAll += c.outForTps;
       }
       var inT = u.inputOther + u.cacheRead + u.cacheWrite;
+      // Full-session totals: turns on the page (live + latest snapshot page)
+      // plus older history pages fetched by the pager, deduplicated by turn id.
+      var fullU = mkUsage();
+      addU(fullU, u);
+      var histTurns = 0, histTok = 0;
+      for (var hk in sess.hist.turns) {
+        if (!Object.prototype.hasOwnProperty.call(sess.hist.turns, hk)) continue;
+        if (sess.turns[hk]) continue;
+        var he = sess.hist.turns[hk];
+        addU(fullU, he.usage);
+        histTok += sumU(he.usage);
+        histTurns++;
+      }
+      var fullIn = fullU.inputOther + fullU.cacheRead + fullU.cacheWrite;
       return {
         sessionId: sess.id, turns: turns, rounds: groups.length, roundOf: roundOf, steps: steps, usage: u,
         totalTok: sumU(u), inTotal: inT, cachePct: inT > 0 ? (u.cacheRead / inT * 100).toFixed(2) : null,
+        fullUsage: fullU, fullTotalTok: sumU(fullU), fullIn: fullIn,
+        fullCachePct: fullIn > 0 ? (fullU.cacheRead / fullIn * 100).toFixed(2) : null,
+        histTurns: histTurns, histTok: histTok, histState: sess.hist.state, histPages: sess.hist.pages, hasMore: !!sess.hasMore,
         modelMs: modelMs, toolMs: toolMs, ttftAvgMs: ttftN ? ttftSum / ttftN : null,
         tps: streamMsAll > 50 && outForTpsAll > 0 ? outForTpsAll / (streamMsAll / 1000) : null,
         contextTokens: sess.contextTokens, contextLimit: sess.contextLimit, lastUpdate: sess.lastUpdate,
       };
+    }
+
+    function ingestHistPage(sess, list) {
+      if (!Array.isArray(list)) return 0;
+      var added = 0;
+      for (var i = 0; i < list.length; i++) {
+        var t = list[i];
+        if (!t || typeof t !== 'object') continue;
+        var tidVal = t.turn_id !== undefined && t.turn_id !== null ? t.turn_id : (t.turnId !== undefined && t.turnId !== null ? t.turnId : (t.id !== undefined && t.id !== null ? t.id : null));
+        if (tidVal === null) continue;
+        var tid = String(tidVal);
+        if (sess.turns[tid] || sess.hist.turns[tid]) continue;
+        var u = normUsage(t.usage);
+        var hasSteps = Array.isArray(t.steps) && t.steps.length > 0;
+        if (!u && !hasSteps) continue;
+        sess.hist.turns[tid] = { usage: u || mkUsage(), steps: hasSteps ? t.steps.length : 1, ordinal: typeof t.ordinal === 'number' ? t.ordinal : null };
+        added++;
+      }
+      return added;
+    }
+
+    // The live feed only ships the latest page of turns (capped around 1 MiB,
+    // has_more=true when older turns exist). Page back through
+    // GET /api/v1/sessions/<sid>/agents/<agent>/turns?before_ordinal=... reusing
+    // the page's own Authorization header so the session total covers all turns.
+    function startHistoryFetch(sess) {
+      if (!sess || sess.hist.state === 'loading' || sess.hist.state === 'done') return;
+      if (!sess.hasMore || sess.earliestOrdinal === null || !httpAuth) return;
+      var now = Date.now();
+      if (sess.hist.state === 'error' && now - sess.hist.lastTryAt < 30000) return;
+      sess.hist.state = 'loading';
+      sess.hist.lastTryAt = now;
+      sess.hist.error = null;
+      var agent = sess.agentId || 'main';
+      var before = sess.earliestOrdinal;
+      var pageCount = 0;
+      function finish(ok, err) {
+        if (ok) sess.hist.state = 'done';
+        else { sess.hist.state = 'error'; sess.hist.error = String((err && err.message) || err || 'error'); }
+        sess.lastUpdate = Date.now();
+        scheduleRender();
+      }
+      function next() {
+        if (pageCount >= 100) { finish(true); return; }
+        var url = '/api/v1/sessions/' + encodeURIComponent(sess.id) + '/agents/' + encodeURIComponent(agent) + '/turns?page_size=200&before_ordinal=' + encodeURIComponent(String(before));
+        var p;
+        try { p = origFetch.call(window, url, { headers: { Authorization: httpAuth, Accept: 'application/json' } }); }
+        catch (e) { finish(false, e); return; }
+        Promise.resolve(p).then(function (res) {
+          if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : '?'));
+          return res.json();
+        }).then(function (j) {
+          var d = j && j.data ? j.data : j;
+          var list = d && Array.isArray(d.turns) ? d.turns : [];
+          ingestHistPage(sess, list);
+          pageCount++;
+          sess.hist.pages = pageCount;
+          sess.lastUpdate = Date.now();
+          scheduleRender();
+          var minOrd = null;
+          for (var i = 0; i < list.length; i++) {
+            var oo = list[i] && list[i].ordinal;
+            if (typeof oo === 'number' && (minOrd === null || oo < minOrd)) minOrd = oo;
+          }
+          if (d && d.has_more === true && list.length > 0 && minOrd !== null && minOrd < before) { before = minOrd; next(); return; }
+          finish(true);
+        }).catch(function (e) { finish(false, e); });
+      }
+      next();
+    }
+
+    function maybeFetchHistory(sess) {
+      if (!sess || !sess.hasMore) return;
+      if (sess.hist.state === 'idle' || sess.hist.state === 'error') startHistoryFetch(sess);
     }
 
     // item.debug / item.updated set.debug repeats the step's own usage (already
@@ -334,6 +448,20 @@
 
       if (cSid !== undefined && cSid !== null) {
         var sess = getSession(cSid);
+        if (Array.isArray(val.turns) && typeof val.has_more === 'boolean') {
+          sess.hasMore = val.has_more;
+          if (typeof val.agent_id === 'string' && val.agent_id) sess.agentId = val.agent_id;
+        }
+        // Only turn objects own an ordinal; nested payloads (e.g. item
+        // attachments) carry unrelated `ordinal` fields and must not skew
+        // the history pager cursor.
+        if (typeof val.ordinal === 'number' && (val.turn_id !== undefined || val.turnId !== undefined)) {
+          var ordTid = val.turn_id !== undefined ? val.turn_id : val.turnId;
+          if (ordTid !== null) {
+            getTurn(sess, ordTid).ordinal = val.ordinal;
+            if (sess.earliestOrdinal === null || val.ordinal < sess.earliestOrdinal) sess.earliestOrdinal = val.ordinal;
+          }
+        }
         if (val.context_tokens !== undefined && val.max_context_tokens) {
           sess.contextTokens = Number(val.context_tokens) || 0;
           sess.contextLimit = Number(val.max_context_tokens) || null;
@@ -421,6 +549,7 @@
     var origFetch = window.fetch;
     if (origFetch) {
       window.fetch = function (input, init) {
+        learnAuthHeader(input, init);
         var url = '';
         try { url = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {}
         var p = origFetch.apply(this, arguments);
@@ -560,6 +689,7 @@
       if (!activeSessionId || !sessions[activeSessionId]) { clearPillAndBar(); return; }
       var sess = sessions[activeSessionId];
       var sum = computeSummary(activeSessionId);
+      try { maybeFetchHistory(sess); } catch (e) {}
       var byTurn = Object.create(null);
       for (var i = 0; i < sum.turns.length; i++) byTurn[sum.turns[i].turnId] = sum.turns[i];
       // Match containers to the round summary (all turns of the same user round merged).
@@ -694,7 +824,7 @@
 
       var ctxPct = sum.contextTokens !== null && sum.contextLimit ? Math.round(sum.contextTokens / sum.contextLimit * 100) + '%' : '';
       var html = '<span class="kts-chip" data-kts-act="sess">⟳ ' + sum.rounds + ' 轮 ' + sum.steps + ' 步' + (sum.tps !== null ? ' · ' + Math.round(sum.tps) + ' tok/s' : '') + '</span>' +
-        '<span class="kts-chip" data-kts-act="tok">⏱ ' + fmtCompact(sum.totalTok) + ' tok' + (sum.cachePct !== null ? ' · 缓存命中 ' + sum.cachePct + '%' : '') + '</span>' +
+        '<span class="kts-chip" data-kts-act="tok">⏱ ' + fmtCompact(sum.fullTotalTok) + ' tok' + (sum.fullCachePct !== null ? ' · 缓存命中 ' + sum.fullCachePct + '%' : '') + '</span>' +
         (ctxPct ? '<span class="kts-chip" data-kts-act="ctx">◔ ' + ctxPct + '</span>' : '');
 
       var bar = document.querySelector('.kts-statusbar');
@@ -747,7 +877,9 @@
         var diagKey = 'kts-diag-' + String(activeSessionId).slice(0, 12);
         localStorage.setItem(diagKey, JSON.stringify({
           sessionId: activeSessionId, domActive: domActiveSession(), rounds: sum.rounds, steps: sum.steps, totalTok: sum.totalTok,
-          cachePct: sum.cachePct, tps: sum.tps, aMsgCount: amsg.length, containers: containers.length,
+          cachePct: sum.cachePct, fullTotalTok: sum.fullTotalTok, fullCachePct: sum.fullCachePct, hasMore: sum.hasMore,
+          histState: sum.histState, histPages: sum.histPages, histTurns: sum.histTurns, histTok: sum.histTok,
+          tps: sum.tps, aMsgCount: amsg.length, containers: containers.length,
           domIds: domIds, matchedByAlias: matchedByAlias, matchedByUuid: matchedByUuid, matchedByOrder: matchedByOrder,
           turnsSummary: allTurnIds.slice(-12), itemsSamples: itemsSamples,
           uuidKeys: Object.keys(sess.uuidMap).slice(0, 10), idMapKeys: Object.keys(sess.idMap).slice(0, 10),
@@ -771,13 +903,28 @@
             ['模型用时', fmtDur(s.modelMs)], ['工具调用用时', fmtDur(s.toolMs)],
             ['首 token 平均 (TTFT)', s.ttftAvgMs !== null ? (s.ttftAvgMs / 1000).toFixed(1) + '秒' : '-'],
             ['输出速度 (TPS)', s.tps !== null ? Math.round(s.tps) + ' tok/s' : '-'],
+            ['统计范围', '页面已加载的 ' + s.turns.length + ' 个 turn'],
           ] }]);
         } else if (act === 'tok') {
-          showCard(t, 'Token 用量', [{ rows: [
-            ['总消耗', fmtInt(s.totalTok) + ' tok'], ['缓存命中', (s.cachePct !== null ? s.cachePct + '%' : '-')],
-            ['未缓存输入', fmtInt(s.usage.inputOther) + ' tok'], ['缓存读取', fmtInt(s.usage.cacheRead) + ' tok'],
-            ['输出', fmtInt(s.usage.output) + ' tok'],
-          ] }]);
+          var tokRows = [
+            ['总消耗', fmtInt(s.fullTotalTok) + ' tok'], ['缓存命中', (s.fullCachePct !== null ? s.fullCachePct + '%' : '-')],
+            ['未缓存输入', fmtInt(s.fullUsage.inputOther) + ' tok'], ['缓存读取', fmtInt(s.fullUsage.cacheRead) + ' tok'],
+            ['输出', fmtInt(s.fullUsage.output) + ' tok'],
+          ];
+          var tokSections = [{ rows: tokRows }];
+          if (s.hasMore || s.histTurns > 0) {
+            var histRow;
+            if (s.histState === 'done') histRow = s.histTurns + ' 个 turn · ' + fmtInt(s.histTok) + ' tok';
+            else if (s.histState === 'loading') histRow = '统计中…';
+            else if (s.histState === 'error') histRow = '获取失败，稍后自动重试';
+            else histRow = '待补全';
+            if (s.histState !== 'done' && s.histTurns > 0) histRow += '（已取 ' + s.histTurns + ' 个 · ' + fmtInt(s.histTok) + ' tok）';
+            tokSections.push({ head: '统计范围（按 turn）', rows: [
+              ['页面已加载', s.turns.length + ' 个 turn · ' + fmtInt(s.totalTok) + ' tok'],
+              ['更早历史', histRow],
+            ] });
+          }
+          showCard(t, 'Token 用量', tokSections);
         } else {
           var pctStr = s.contextTokens !== null && s.contextLimit ? (s.contextTokens / s.contextLimit * 100).toFixed(1) + '%' : '-';
           showCard(t, '上下文占用', [{ rows: [

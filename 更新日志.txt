@@ -193,6 +193,43 @@ v2.9 —— 修复实时流式下旧轮胶囊被污染、新轮胶囊停在过�
     等待页面重新加载（turns 快照路径）结果同样正确。
 
 
+v2.10 —— 「Token 用量」改为真正的全会话总量：自动翻页补全更早历史
+- 问题（用户反馈：弹窗显示总消耗 17,695,001 tok，实际全会话远不止）：
+  Kimi 前端订阅会话时只下发「最新一页」turns（按序列化大小限制在 1 MiB 以内，
+  has_more=true 时只包含最近 3–6 个 turn），更早历史要通过
+  GET /api/v1/sessions/<sid>/agents/<agent>/turns?before_ordinal=... 分页取。
+  插件只把"收到并扫描过的 turn"相加当会话总量，长会话被严重低估
+  （实测截图 17.7M 只等于 ord 37–41 五个 turn 之和，全会话 43 个 turn 为 93.66M）。
+- 修复：
+  1. 从页面自身的 API 请求里学习 Authorization 头（fetch 拦截器捕获，同源复用），
+     不读取/不保存其他凭据。
+  2. 收到带 has_more=true 的 turns 快照后，在后台按最早 ordinal 逐页请求
+     turns API 补全更早历史；只保留每个 turn 的 usage/步数（不存 items），
+     按 turn_id 去重（与实时/快照已加载的 turn 重叠时以已加载为准），
+     单次最多翻 100 页，失败后 30 秒冷却重试，完成后不再重复翻页。
+  3. 状态条 token/命中胶囊与「Token 用量」弹窗改显示全会话口径；
+     弹窗在存在更早历史时新增「统计范围（按 turn）」小节：
+     页面已加载 N 个 turn · X tok / 更早历史 M 个 turn · Y tok（加载中、失败、待补全也会标注）。
+  4. 「会话统计」弹窗新增"统计范围：页面已加载的 N 个 turn"说明
+     （模型用时/TTFT/TPS 与状态条轮/步仍只统计已加载轮次，更早历史没有计时数据）。
+  5. ordinal 采集只认轮对象自身的 ordinal（带 turn_id），忽略 item 附件等嵌套的
+     ordinal 字段——否则翻页游标会被 attachments[].ordinal=1 带偏只剩 1 页。
+  6. 诊断信息新增 fullTotalTok / fullCachePct / hasMore / histState / histPages /
+     histTurns / histTok。
+- 说明：Kimi 的上下文压缩总结请求（wire.jsonl 里 usageScope:"session"）不在 turns
+  API 的 usage 里，插件无法拿到，不计入总消耗；与 Kimi 自身的 turn 口径一致。
+- 测试：
+  - 新增 PASS 10：构造 has_more=true 的最近页（含带 attachments[].ordinal 的干扰项），
+    断言插件按 before_ordinal=10→5 翻两页、请求带捕获的 Authorization、
+    Token 用量=已加载 1,050 + 更早历史 1,080 = 2,130 tok（命中 91.00%）、
+    弹窗区分"页面已加载 / 更早历史"、会话统计标注统计范围、完成后不重复翻页。
+  - node test-patch.mjs 十组测试全部通过。
+  - 本机实测（headless 打开真实会话页，44 个 turn）：状态条与弹窗显示
+    `98,998,364 tok · 命中 98.66%`，与服务端 turns API 逐页求和完全一致；
+    分项「页面已加载 2 个 turn · 6,829,370 tok / 更早历史 42 个 turn · 92,168,994 tok」，
+    插件共翻 5 页（before_ordinal=42→37→30→…），无页面错误。
+
+
 【B. kimi-usage-asar 后端缓存解析补丁】
 ---------------------------------------
 背景：Kimi Code 接 magpie 网关的 WorkBuddy / DeepSeek 渠道时，
@@ -244,15 +281,17 @@ v2.4 —— 随 kimi-usage-ui v2.6 修复同步更新压缩包与 GitHub 仓库�
 v2.5 —— 随 kimi-usage-ui v2.7 整轮聚合同步更新压缩包与 GitHub 仓库。
 v2.6 —— 随 kimi-usage-ui v2.8 修复同步更新压缩包与 GitHub 仓库。
 v2.7 —— 随 kimi-usage-ui v2.9 修复同步更新压缩包与 GitHub 仓库。
+v2.8 —— 随 kimi-usage-ui v2.10 全会话统计同步更新压缩包与 GitHub 仓库。
 
 
 【当前验证结果】
 ----------------
-- kimi-usage-ui：node test-patch.mjs 九组测试全部通过（apply 幂等、原版备份、
+- kimi-usage-ui：node test-patch.mjs 十组测试全部通过（apply 幂等、原版备份、
   restore 哈希 100% 还原、统计计算、UUID 映射、20 次弹窗开关防遮挡、三个弹窗内容、
   新一轮开始时不会显示上一轮用量、反复切换会话胶囊与状态条正确、同一轮多个 turn 聚合成
   一个胶囊并显示整轮结束时刻、同一轮多个 a-msg 容器只保留最后一个胶囊、
-  真实实时帧下旧轮不被污染 + debug usage 不重复计 + 新轮胶囊正确收尾）。
+  真实实时帧下旧轮不被污染 + debug usage 不重复计 + 新轮胶囊正确收尾、
+  has_more 时自动翻页补全会话历史并区分页面已加载/更早历史）。
 - kimi-usage-asar：node test-patch.mjs 五组测试全部通过（apply 幂等、5 种 usage 语义、
   restore 哈希 100% 还原、通用结构兜底等长且可逆）。
 - 本机补丁状态：两个补丁均为"已打补丁"，原版备份完好（SHA256 可核对）。
