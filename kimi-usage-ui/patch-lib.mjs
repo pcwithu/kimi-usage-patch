@@ -15,6 +15,7 @@ export function candidateDesktopDists(env = process.env) {
   if (env.KIMI_DESKTOP_DIST) list.push(env.KIMI_DESKTOP_DIST);
   list.push(DEFAULT_DESKTOP_DIST);
   for (const base of ['C:', 'D:', 'E:', 'F:']) {
+    list.push(path.join(base + '\\', 'Agents', 'Kimi Code', 'resources', 'desktop-dist'));
     list.push(path.join(base + '\\', 'Kimi Code', 'resources', 'desktop-dist'));
     list.push(path.join(base + '\\', 'Program Files', 'Kimi Code', 'resources', 'desktop-dist'));
   }

@@ -327,18 +327,18 @@ try {
   const t3Pill = t3El.querySelectorAll('.kts-pill');
   assert.equal(t3Pill.length, 1, '整轮应只挂 1 个胶囊');
   // t_round_1 + t_round_2 是同一轮（continuation: background）；t_round_3（continuation: none）是独立的下一轮
-  const dEnd = new Date('2026-01-03T00:01:10.000Z');
-  const expClock = String(dEnd.getHours()).padStart(2, '0') + ':' + String(dEnd.getMinutes()).padStart(2, '0');
+  const dStart = new Date('2026-01-03T00:00:00.000Z');
+  const expClock = String(dStart.getHours()).padStart(2, '0') + ':' + String(dStart.getMinutes()).padStart(2, '0');
   assert.ok(t3Pill[0].textContent.includes('2.3k tok'), '胶囊应显示整轮 token 合计(round_1+round_2): ' + t3Pill[0].textContent);
   assert.ok(t3Pill[0].textContent.includes('用时 1分10秒'), '胶囊应显示整轮墙钟用时: ' + t3Pill[0].textContent);
   assert.ok(t3Pill[0].textContent.includes('命中 85.00%'), '胶囊应显示整轮缓存命中: ' + t3Pill[0].textContent);
-  assert.ok(t3Pill[0].textContent.includes('· ' + expClock), '胶囊时间应显示整轮结束时刻 ' + expClock + ': ' + t3Pill[0].textContent);
+  assert.ok(t3Pill[0].textContent.includes('· ' + expClock), '胶囊时间应显示整轮开始（发送）时刻 ' + expClock + ': ' + t3Pill[0].textContent);
   assert.ok(document.querySelector('.kts-statusbar').innerHTML.includes('5 轮 8 步'), '状态条轮数应按用户轮分组统计（continuation none 独立成轮）');
   t3Pill[0].listeners.click[0].call(t3Pill[0], { stopPropagation() {} });
   const roundCards = document.body.querySelectorAll('.kts-card');
   assert.ok(roundCards.length === 1 && roundCards[0].innerHTML.includes('2,300 tok') && roundCards[0].innerHTML.includes('2,000 tok'), '弹窗应显示整轮用量分解');
   fireDocPointerDown(underlyingBtn);
-  console.log('PASS 7: 同一轮多个 turn（continuation turn/background）聚合为一个胶囊（整轮 token/用时/命中/结束时间），continuation none 独立成新轮');
+  console.log('PASS 7: 同一轮多个 turn（continuation turn/background）聚合为一个胶囊（整轮 token/用时/命中/发送时间），continuation none 独立成新轮');
 
   // PASS 8: 同一轮多个 a-msg 容器只在最后一个容器上显示胶囊，不重复
   const t4ElA = new El('div'); t4ElA.className = 'a-msg turn-anchor';
@@ -449,9 +449,9 @@ try {
   assert.ok(c2Pill[0].textContent.includes('用时 10秒'), '新轮胶囊应显示已完成用时 10秒: ' + c2Pill[0].textContent);
   assert.ok(c2Pill[0].textContent.includes('命中 90.00%'), '新轮胶囊命中率应为 90.00%: ' + c2Pill[0].textContent);
   assert.ok(!c2Pill[0].textContent.includes('进行中'), '新轮结束后不应停在"进行中": ' + c2Pill[0].textContent);
-  const cEnd = new Date('2026-01-05T00:01:10.000Z');
-  const cClock = String(cEnd.getHours()).padStart(2, '0') + ':' + String(cEnd.getMinutes()).padStart(2, '0');
-  assert.ok(c2Pill[0].textContent.includes('· ' + cClock), '新轮胶囊时间应为结束时刻 ' + cClock + ': ' + c2Pill[0].textContent);
+  const cStart = new Date('2026-01-05T00:01:00.000Z');
+  const cClock = String(cStart.getHours()).padStart(2, '0') + ':' + String(cStart.getMinutes()).padStart(2, '0');
+  assert.ok(c2Pill[0].textContent.includes('· ' + cClock), '新轮胶囊时间应为发送时刻 ' + cClock + ': ' + c2Pill[0].textContent);
   const cBar = document.querySelector('.kts-statusbar').innerHTML;
   assert.ok(cBar.includes('2 轮 3 步'), '状态条应显示 2 轮 3 步: ' + cBar);
   assert.ok(cBar.includes('1.2k tok · 缓存命中 90.00%'), '状态条总量/命中应正确: ' + cBar);

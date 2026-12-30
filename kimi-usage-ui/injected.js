@@ -866,7 +866,8 @@
         }
         existing.setAttribute('data-kts-bound-turn', target.turnId);
         existing.setAttribute('data-kts-bound-sess', activeSessionId);
-        var clockMs = target.finished && target.endMs ? target.endMs : target.startMs;
+        // Show when the user sent this round (turn start = user message created_at).
+        var clockMs = target.startMs || (target.finished && target.endMs ? target.endMs : null);
         var label = '⏱ 用量 ' + fmtCompact(target.totalTok) + ' tok · 用时 ' + (target.finished ? fmtDur(target.totalMs) : '进行中') + (target.cachePct !== null ? ' · 命中 ' + target.cachePct + '%' : '') + (clockMs ? ' · ' + fmtClock(clockMs) : '');
         if (existing.getAttribute('data-kts-label') !== label) { existing.textContent = label; existing.setAttribute('data-kts-label', label); }
       }
