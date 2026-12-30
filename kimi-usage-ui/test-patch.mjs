@@ -461,8 +461,10 @@ try {
   fireDocPointerDown(underlyingBtn);
   console.log('PASS 9: 真实实时帧（无 items 的 turn 帧 + step 嵌套 + item.updated debug）下旧轮不被污染、debug usage 不重复计、新轮胶囊正确收尾');
 
-  // PASS 10: 初始 turns 页只含最近 turn（has_more=true）；插件用页面捕获的 Authorization
-  // 自动翻页补全更早历史；Token 用量=全会话总量，并区分 页面已加载 / 更早历史。
+  // PASS 10: 桌面端场景：页面在 app://renderer 上，JS 侧拿不到任何 token（HTTP fetch 不带
+  // Authorization，WS 也不带 kimi-code.bearer.* 子协议）；桌面壳会在 Electron 网络层统一注入
+  // 鉴权头，因此没有 JS token 时也必须照常翻页补全更早历史；Token 用量=全会话总量，
+  // 并区分 页面已加载 / 更早历史。
   fetchCalls.length = 0;
   rowC.className = 'se';
   const rowD = new El('div'); rowD.className = 'se on'; rowD.setAttribute('data-session-id', 'session_D');
@@ -486,9 +488,8 @@ try {
       ],
     }],
   });
-  // 桌面端情形：页面在 app://renderer 上，HTTP fetch 不带 Authorization，
-  // 鉴权 token 只能从 WebSocket 子协议 kimi-code.bearer.<token> 里学到
-  new win.WebSocket('ws://test-auth', ['kimi-code.bearer.ws-secret-9']);
+  // 这里故意不注入任何 token：桌面端 JS 侧学不到鉴权头，翻页请求不带 Authorization，
+  // 由桌面壳网络层注入。
 
   const mkHistTurn = (ord, u) => ({ turn_id: 't_d_h' + ord, ordinal: ord, status: 'ended', continuation: 'none', usage: u, steps: [{ index: 1, usage: u }], items: [] });
   const histPages = {
@@ -512,7 +513,8 @@ try {
   assert.equal(histCalls.length, 2, '应翻页 2 次取完更早历史: ' + JSON.stringify(histCalls.map((c) => c.url)));
   assert.equal(histCalls[0].url, 'http://127.0.0.1:26673/api/v1/sessions/session_D/agents/main/turns?page_size=200&before_ordinal=10', '翻页应使用 kimi_origin 拼绝对地址: ' + histCalls[0].url);
   assert.ok(histCalls[1].url.includes('before_ordinal=5'), '翻页游标应沿最早 ordinal 前进: ' + histCalls.map((c) => c.url).join(' | '));
-  assert.equal(histCalls[0].init.headers.Authorization, 'Bearer ws-secret-9', '翻页请求应使用 WebSocket 子协议捕获的 token');
+  assert.equal(histCalls[0].init.headers.Authorization, undefined, '无 JS token 时不应伪造 Authorization，交给桌面壳网络层注入');
+  assert.equal(histCalls[0].init.headers.Accept, 'application/json', '翻页请求应带 Accept: application/json');
 
   const dPill = d1El.querySelectorAll('.kts-pill');
   assert.equal(dPill.length, 1, '已加载轮容器应只有 1 个胶囊');
@@ -537,7 +539,68 @@ try {
 
   await new Promise((r) => setTimeout(r, 1200));
   assert.equal(fetchCalls.filter((c) => c.url.includes('/api/v1/sessions/session_D/agents/main/turns')).length, 2, '历史补全完成后不应重复翻页');
-  console.log('PASS 10: has_more 时自动翻页补全会话历史，Token 用量=全会话总量并区分页面已加载/更早历史，不重复翻页');
+  console.log('PASS 10: 桌面端无 JS token 时仍自动翻页补全会话历史，Token 用量=全会话总量并区分页面已加载/更早历史，不重复翻页');
+
+  // PASS 11: web 场景：页面自己拿得到 token（如 WS 子协议 kimi-code.bearer.<token>），
+  // 翻页请求应带上对应的 Authorization 头。
+  fetchCalls.length = 0;
+  new win.WebSocket('ws://test-auth', ['kimi-code.bearer.ws-secret-9']);
+  rowD.className = 'se';
+  const rowE = new El('div'); rowE.className = 'se on'; rowE.setAttribute('data-session-id', 'session_E');
+  document.body.appendChild(rowE);
+  for (const fn of docListeners.click || []) fn({});
+  await new Promise((r) => setTimeout(r, 900));
+
+  const e1El = new El('div'); e1El.className = 'a-msg turn-anchor';
+  e1El.setAttribute('data-turn-id', 'eeee0000-0000-0000-0000-000000000000:0');
+  document.body.appendChild(e1El);
+  ws.emit({
+    session_id: 'session_E', agent_id: 'main', has_more: true,
+    turns: [{
+      turn_id: 't_e1', ordinal: 3, kind: 'agent', status: 'ended', outcome: 'completed', turn_number: 1,
+      started_at: '2026-01-07T00:00:00.000Z', ended_at: '2026-01-07T00:00:10.000Z', duration_ms: 10000,
+      continuation: 'none', usage: rUsage(100, 400, 50),
+      steps: [{ index: 1, outcome: 'completed', started_at: '2026-01-07T00:00:00.000Z', ended_at: '2026-01-07T00:00:10.000Z', finish_reason: 'end_turn', usage: rUsage(100, 400, 50) }],
+      items: [
+        { type: 'user_message', item_id: 'msg_e000', placement: 'opener', origin: { kind: 'user' }, prompt_ids: ['msg_e000'] },
+        { type: 'assistant_message', item_id: 'eeee0000-0000-0000-0000-000000000000:0', step_index: 1, text: 'latest reply e' },
+      ],
+    }],
+  });
+  const eHistPage = {
+    turns: [
+      { turn_id: 't_e_h2', ordinal: 2, status: 'ended', continuation: 'none', usage: rUsage(50, 200, 25), steps: [{ index: 1, usage: rUsage(50, 200, 25) }], items: [] },
+      { turn_id: 't_e_h1', ordinal: 1, status: 'ended', continuation: 'none', usage: rUsage(50, 200, 25), steps: [{ index: 1, usage: rUsage(50, 200, 25) }], items: [] },
+      { turn_id: 't_e_h0', ordinal: 0, status: 'ended', continuation: 'none', usage: rUsage(0, 100, 0), steps: [{ index: 1, usage: rUsage(0, 100, 0) }], items: [] },
+    ],
+    has_more: false,
+  };
+  fetchHandler = (url) => {
+    if (!String(url).includes('/api/v1/sessions/session_E/agents/main/turns')) return null;
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ code: 0, msg: 'success', data: eHistPage }),
+      clone() { return { text: () => Promise.resolve('') }; },
+    });
+  };
+  await new Promise((r) => setTimeout(r, 1600));
+
+  const histCallsE = fetchCalls.filter((c) => c.url.includes('/api/v1/sessions/session_E/agents/main/turns'));
+  assert.equal(histCallsE.length, 1, 'web 场景应翻页 1 次取完更早历史: ' + JSON.stringify(histCallsE.map((c) => c.url)));
+  assert.equal(histCallsE[0].url, 'http://127.0.0.1:26673/api/v1/sessions/session_E/agents/main/turns?page_size=200&before_ordinal=3', '翻页应使用 kimi_origin 绝对地址: ' + histCallsE[0].url);
+  assert.equal(histCallsE[0].init.headers.Authorization, 'Bearer ws-secret-9', '有 JS token 时翻页请求应带 Authorization');
+
+  const eBarEl = document.querySelector('.kts-statusbar');
+  assert.ok(eBarEl.innerHTML.includes('1.2k tok · 缓存命中 81.82%'), '状态条应显示全会话总量/命中: ' + eBarEl.innerHTML);
+  eBarEl.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'tok'); c.parentElement = eBarEl; return c; })() });
+  const eCards = document.body.querySelectorAll('.kts-card');
+  assert.equal(eCards.length, 1, '应打开 Token 用量卡片');
+  const eTokHtml = eCards[0].innerHTML;
+  assert.ok(eTokHtml.includes('1,200 tok') && eTokHtml.includes('81.82%') && eTokHtml.includes('200 tok') && eTokHtml.includes('900 tok') && eTokHtml.includes('100 tok'), 'Token 用量应为全会话合计（已加载 550 + 更早历史 650）: ' + eTokHtml);
+  assert.ok(eTokHtml.includes('页面已加载') && eTokHtml.includes('1 个 turn · 550 tok') && eTokHtml.includes('更早历史') && eTokHtml.includes('3 个 turn · 650 tok'), '应区分页面已加载与更早历史: ' + eTokHtml);
+  fireDocPointerDown(underlyingBtn);
+  console.log('PASS 11: web 场景翻页请求带上 WS 子协议捕获的 Authorization，Token 用量=全会话总量');
 
   console.log('\n全部测试通过。');
 } finally {

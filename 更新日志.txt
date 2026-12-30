@@ -255,6 +255,31 @@ v2.11 —— 修复桌面端「更早历史」一直显示"待补全"
   桌面端待重启后确认。
 
 
+v2.12 —— 修复桌面端「更早历史」仍显示"待补全"（网络层注入鉴权，无 JS token 也翻页）
+- 问题：v2.11 重启后桌面版「Token 用量」弹窗"更早历史"仍显示"待补全"，
+  诊断显示 authOk=false、wsToken=false、histState=idle、histPages=0。
+- 原因：桌面端 Electron 主进程给主窗口注册了 session.webRequest.onBeforeSendHeaders
+  钩子（app.asar 的 uir/pir/dir）：凡是从登记过的渲染窗口发往本机服务器 origin 的
+  http/https/ws/wss 请求，都在网络层被统一注入 `Authorization: Bearer <进程随机 token>`
+  （服务端 authTokenService 的 isValid 认可这个 token）。注入发生在网络层，页面 JS 的
+  fetch 请求头和 WebSocket 子协议里都不会出现任何 token，因此 v2.11 的两条 token 来源
+  （fetch Authorization 头、WS 子协议 kimi-code.bearer.*）在桌面端都拿不到，
+  startHistoryFetch 的 `if (!currentAuthHeader()) return;` 守卫直接把翻页挡死。
+  而同一个窗口发出的 fetch 同样会被网络层注入，所以只要 JS 侧不再要求先有 token 即可。
+- 修复：
+  1. 翻页不再要求 JS 侧先拿到 token：只要 apiOrigin 非空（桌面端取 URL 的 kimi_origin
+     或 sessionStorage 的 kimi-desktop-server-origin）就发起请求；捕获到 token 时照常
+     带 Authorization 头（浏览器端行为不变），没有就不带，由桌面壳网络层自动注入。
+  2. 诊断新增 histError（翻页失败的具体错误，如 HTTP 401），便于定位。
+- 测试：
+  - PASS 10 改为「桌面端无 JS token」场景：页面在 app://renderer + kimi_origin，
+    不注入任何 token，断言仍自动翻页 2 页取完更早历史、请求头只有 Accept 无
+    Authorization、Token 用量=2,130 tok（命中 91.00%）并区分页面已加载/更早历史。
+  - 新增 PASS 11「web 场景」：从 WS 子协议 kimi-code.bearer.ws-secret-9 学到 token 后，
+    断言翻页请求带 Authorization: Bearer ws-secret-9，Token 用量=1,200 tok。
+  - node test-patch.mjs 十一组测试全部通过。
+
+
 【B. kimi-usage-asar 后端缓存解析补丁】
 ---------------------------------------
 背景：Kimi Code 接 magpie 网关的 WorkBuddy / DeepSeek 渠道时，
@@ -308,16 +333,18 @@ v2.6 —— 随 kimi-usage-ui v2.8 修复同步更新压缩包与 GitHub 仓库�
 v2.7 —— 随 kimi-usage-ui v2.9 修复同步更新压缩包与 GitHub 仓库。
 v2.8 —— 随 kimi-usage-ui v2.10 全会话统计同步更新压缩包与 GitHub 仓库。
 v2.9 —— 随 kimi-usage-ui v2.11 桌面端修复同步更新压缩包与 GitHub 仓库。
+v2.10 —— 随 kimi-usage-ui v2.12 桌面端网络层鉴权修复同步更新压缩包与 GitHub 仓库。
 
 
 【当前验证结果】
 ----------------
-- kimi-usage-ui：node test-patch.mjs 十组测试全部通过（apply 幂等、原版备份、
+- kimi-usage-ui：node test-patch.mjs 十一组测试全部通过（apply 幂等、原版备份、
   restore 哈希 100% 还原、统计计算、UUID 映射、20 次弹窗开关防遮挡、三个弹窗内容、
   新一轮开始时不会显示上一轮用量、反复切换会话胶囊与状态条正确、同一轮多个 turn 聚合成
   一个胶囊并显示整轮结束时刻、同一轮多个 a-msg 容器只保留最后一个胶囊、
   真实实时帧下旧轮不被污染 + debug usage 不重复计 + 新轮胶囊正确收尾、
-  has_more 时自动翻页补全会话历史并区分页面已加载/更早历史）。
+  has_more 时自动翻页补全会话历史并区分页面已加载/更早历史、
+  桌面端无 JS token 仍自动翻页 + web 端带 WS 子协议 token 翻页）。
 - kimi-usage-asar：node test-patch.mjs 五组测试全部通过（apply 幂等、5 种 usage 语义、
   restore 哈希 100% 还原、通用结构兜底等长且可逆）。
 - 本机补丁状态：两个补丁均为"已打补丁"，原版备份完好（SHA256 可核对）。

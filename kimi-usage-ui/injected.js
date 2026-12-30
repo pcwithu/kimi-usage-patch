@@ -395,15 +395,17 @@
     // the page's own Authorization header so the session total covers all turns.
     function startHistoryFetch(sess) {
       if (!sess || sess.hist.state === 'loading' || sess.hist.state === 'done') return;
-      var auth = currentAuthHeader();
-      if (!sess.hasMore || sess.earliestOrdinal === null || !auth) return;
+      if (!sess.hasMore || sess.earliestOrdinal === null) return;
+      var origin = apiOrigin();
+      // Desktop shells inject the Authorization header at the network layer for
+      // this window (app://renderer), so a JS-captured token is optional here.
+      if (!origin && !currentAuthHeader()) return;
       var now = Date.now();
       if (sess.hist.state === 'error' && now - sess.hist.lastTryAt < 30000) return;
       sess.hist.state = 'loading';
       sess.hist.lastTryAt = now;
       sess.hist.error = null;
       var agent = sess.agentId || 'main';
-      var origin = apiOrigin();
       var before = sess.earliestOrdinal;
       var pageCount = 0;
       function finish(ok, err) {
@@ -415,8 +417,11 @@
       function next() {
         if (pageCount >= 100) { finish(true); return; }
         var url = origin + '/api/v1/sessions/' + encodeURIComponent(sess.id) + '/agents/' + encodeURIComponent(agent) + '/turns?page_size=200&before_ordinal=' + encodeURIComponent(String(before));
+        var headers = { Accept: 'application/json' };
+        var auth = currentAuthHeader();
+        if (auth) headers.Authorization = auth;
         var p;
-        try { p = origFetch.call(window, url, { headers: { Authorization: auth, Accept: 'application/json' } }); }
+        try { p = origFetch.call(window, url, { headers: headers }); }
         catch (e) { finish(false, e); return; }
         Promise.resolve(p).then(function (res) {
           if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : '?'));
@@ -922,7 +927,7 @@
         localStorage.setItem(diagKey, JSON.stringify({
           sessionId: activeSessionId, domActive: domActiveSession(), rounds: sum.rounds, steps: sum.steps, totalTok: sum.totalTok,
           cachePct: sum.cachePct, fullTotalTok: sum.fullTotalTok, fullCachePct: sum.fullCachePct, hasMore: sum.hasMore,
-          histState: sum.histState, histPages: sum.histPages, histTurns: sum.histTurns, histTok: sum.histTok,
+          histState: sum.histState, histPages: sum.histPages, histTurns: sum.histTurns, histTok: sum.histTok, histError: sess.hist.error,
           authOk: !!currentAuthHeader(), wsToken: !!webToken, apiOrigin: apiOrigin(), earliestOrdinal: sess.earliestOrdinal,
           tps: sum.tps, aMsgCount: amsg.length, containers: containers.length,
           domIds: domIds, matchedByAlias: matchedByAlias, matchedByUuid: matchedByUuid, matchedByOrder: matchedByOrder,
