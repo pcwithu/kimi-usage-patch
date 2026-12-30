@@ -52,6 +52,47 @@
     var rawFrameSample = null;
     var fetchLog = [];
     var httpAuth = null;
+    var webToken = null;
+
+    // Desktop builds load the UI from app://renderer with kimi_origin pointing at
+    // the local server; web builds are served from that origin directly.
+    function apiOrigin() {
+      try {
+        var q = null;
+        try { q = new URLSearchParams(window.location.search).get('kimi_origin'); } catch (e) {}
+        if (!q) { try { q = window.sessionStorage && window.sessionStorage.getItem('kimi-desktop-server-origin'); } catch (e) {} }
+        if (q) {
+          var u = new URL(q);
+          if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin;
+        }
+      } catch (e) {}
+      try { if (window.location && /^https?:$/.test(window.location.protocol)) return window.location.origin; } catch (e) {}
+      return '';
+    }
+
+    // The UI's WebSocket authenticates with a `kimi-code.bearer.<token>`
+    // subprotocol; that works in both the browser and Electron builds.
+    function learnTokenFromWsArgs(args) {
+      try {
+        var p = args && args.length > 1 ? args[1] : null;
+        if (typeof p === 'string') p = [p];
+        if (!p || typeof p.length !== 'number') return;
+        for (var i = 0; i < p.length; i++) {
+          var m = String(p[i]).match(/bearer\.(.+)$/i);
+          if (m && m[1]) { webToken = m[1]; return; }
+        }
+      } catch (e) {}
+    }
+    function currentAuthHeader() {
+      if (httpAuth) return httpAuth;
+      if (!webToken) {
+        try {
+          var raw = window.localStorage && window.localStorage.getItem('kimi-web.server-credential');
+          if (raw) { var c = JSON.parse(raw); if (c && typeof c.credential === 'string' && c.credential) webToken = c.credential; }
+        } catch (e) {}
+      }
+      return webToken ? 'Bearer ' + webToken : null;
+    }
 
     // The page authenticates its own API calls with an Authorization header;
     // remember it so the history pager can reuse it (same origin, same tab).
@@ -354,13 +395,15 @@
     // the page's own Authorization header so the session total covers all turns.
     function startHistoryFetch(sess) {
       if (!sess || sess.hist.state === 'loading' || sess.hist.state === 'done') return;
-      if (!sess.hasMore || sess.earliestOrdinal === null || !httpAuth) return;
+      var auth = currentAuthHeader();
+      if (!sess.hasMore || sess.earliestOrdinal === null || !auth) return;
       var now = Date.now();
       if (sess.hist.state === 'error' && now - sess.hist.lastTryAt < 30000) return;
       sess.hist.state = 'loading';
       sess.hist.lastTryAt = now;
       sess.hist.error = null;
       var agent = sess.agentId || 'main';
+      var origin = apiOrigin();
       var before = sess.earliestOrdinal;
       var pageCount = 0;
       function finish(ok, err) {
@@ -371,9 +414,9 @@
       }
       function next() {
         if (pageCount >= 100) { finish(true); return; }
-        var url = '/api/v1/sessions/' + encodeURIComponent(sess.id) + '/agents/' + encodeURIComponent(agent) + '/turns?page_size=200&before_ordinal=' + encodeURIComponent(String(before));
+        var url = origin + '/api/v1/sessions/' + encodeURIComponent(sess.id) + '/agents/' + encodeURIComponent(agent) + '/turns?page_size=200&before_ordinal=' + encodeURIComponent(String(before));
         var p;
-        try { p = origFetch.call(window, url, { headers: { Authorization: httpAuth, Accept: 'application/json' } }); }
+        try { p = origFetch.call(window, url, { headers: { Authorization: auth, Accept: 'application/json' } }); }
         catch (e) { finish(false, e); return; }
         Promise.resolve(p).then(function (res) {
           if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : '?'));
@@ -538,6 +581,7 @@
       try {
         window.WebSocket = new Proxy(OrigWS, {
           construct: function (Target, args) {
+            try { learnTokenFromWsArgs(args); } catch (e) {}
             var ws = Reflect.construct(Target, args);
             ws.addEventListener('message', function (ev) { try { if (typeof ev.data === 'string') tryParseText(ev.data); } catch (e) {} });
             return ws;
@@ -879,6 +923,7 @@
           sessionId: activeSessionId, domActive: domActiveSession(), rounds: sum.rounds, steps: sum.steps, totalTok: sum.totalTok,
           cachePct: sum.cachePct, fullTotalTok: sum.fullTotalTok, fullCachePct: sum.fullCachePct, hasMore: sum.hasMore,
           histState: sum.histState, histPages: sum.histPages, histTurns: sum.histTurns, histTok: sum.histTok,
+          authOk: !!currentAuthHeader(), wsToken: !!webToken, apiOrigin: apiOrigin(), earliestOrdinal: sess.earliestOrdinal,
           tps: sum.tps, aMsgCount: amsg.length, containers: containers.length,
           domIds: domIds, matchedByAlias: matchedByAlias, matchedByUuid: matchedByUuid, matchedByOrder: matchedByOrder,
           turnsSummary: allTurnIds.slice(-12), itemsSamples: itemsSamples,

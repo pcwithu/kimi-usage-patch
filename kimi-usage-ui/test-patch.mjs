@@ -121,11 +121,12 @@ try {
   };
   const win = {
     WebSocket: FakeWS, localStorage, innerWidth: 1400, innerHeight: 900,
+    location: { protocol: 'app:', origin: 'null', search: '?kimi_desktop=1&kimi_origin=' + encodeURIComponent('http://127.0.0.1:26673'), href: 'app://renderer/index.html?kimi_desktop=1' },
     fetch: fetchStub,
     setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (id) => clearTimeout(id), setInterval: () => 1,
     MutationObserver: class { constructor() {} observe() {} },
   };
-  const ctx = vm.createContext({ ...win, window: win, document, localStorage, MutationObserver: win.MutationObserver, console });
+  const ctx = vm.createContext({ ...win, window: win, document, localStorage, MutationObserver: win.MutationObserver, console, URL, URLSearchParams });
   vm.runInContext(fs.readFileSync(path.join(root, 'injected.js'), 'utf8'), ctx);
   assert.ok(win.__ktsUiLoaded, '脚本顶层执行应成功');
 
@@ -485,8 +486,9 @@ try {
       ],
     }],
   });
-  // 模拟应用自身的 API 请求：插件从 Authorization 头学习鉴权
-  win.fetch('/api/v1/auth', { headers: { Authorization: 'Bearer test-token-123' } });
+  // 桌面端情形：页面在 app://renderer 上，HTTP fetch 不带 Authorization，
+  // 鉴权 token 只能从 WebSocket 子协议 kimi-code.bearer.<token> 里学到
+  new win.WebSocket('ws://test-auth', ['kimi-code.bearer.ws-secret-9']);
 
   const mkHistTurn = (ord, u) => ({ turn_id: 't_d_h' + ord, ordinal: ord, status: 'ended', continuation: 'none', usage: u, steps: [{ index: 1, usage: u }], items: [] });
   const histPages = {
@@ -508,8 +510,9 @@ try {
 
   const histCalls = fetchCalls.filter((c) => c.url.includes('/api/v1/sessions/session_D/agents/main/turns'));
   assert.equal(histCalls.length, 2, '应翻页 2 次取完更早历史: ' + JSON.stringify(histCalls.map((c) => c.url)));
-  assert.ok(histCalls[0].url.includes('before_ordinal=10') && histCalls[1].url.includes('before_ordinal=5'), '翻页游标应沿最早 ordinal 前进: ' + histCalls.map((c) => c.url).join(' | '));
-  assert.equal(histCalls[0].init.headers.Authorization, 'Bearer test-token-123', '翻页请求应复用页面捕获的 Authorization');
+  assert.equal(histCalls[0].url, 'http://127.0.0.1:26673/api/v1/sessions/session_D/agents/main/turns?page_size=200&before_ordinal=10', '翻页应使用 kimi_origin 拼绝对地址: ' + histCalls[0].url);
+  assert.ok(histCalls[1].url.includes('before_ordinal=5'), '翻页游标应沿最早 ordinal 前进: ' + histCalls.map((c) => c.url).join(' | '));
+  assert.equal(histCalls[0].init.headers.Authorization, 'Bearer ws-secret-9', '翻页请求应使用 WebSocket 子协议捕获的 token');
 
   const dPill = d1El.querySelectorAll('.kts-pill');
   assert.equal(dPill.length, 1, '已加载轮容器应只有 1 个胶囊');

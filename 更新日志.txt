@@ -230,6 +230,31 @@ v2.10 —— 「Token 用量」改为真正的全会话总量：自动翻页补�
     插件共翻 5 页（before_ordinal=42→37→30→…），无页面错误。
 
 
+v2.11 —— 修复桌面端「更早历史」一直显示"待补全"
+- 问题：桌面版 Kimi Code 中「Token 用量」弹窗"更早历史"一直显示"待补全"，
+  历史翻页从未启动（本机桌面端 localStorage 诊断里 histState 一直是 idle、histPages=0）。
+- 原因：桌面端界面不是从 http://127.0.0.1:<port> 加载，而是 Electron 自定义协议
+  app://renderer/index.html?kimi_origin=http://127.0.0.1:<port>...；v2.10 只从
+  fetch 的 Authorization 头拿 token，并用相对路径 /api/v1/... 请求：
+  1) 桌面端页面里捕获不到带 Authorization 的 fetch（httpAuth 为空），翻页守卫直接返回；
+  2) 相对路径在 app://renderer 源上也不会落到本机服务器。
+- 修复：
+  1. 鉴权 token 主来源改为 WebSocket 子协议 kimi-code.bearer.<token>
+     （界面连接实时数据用的就是它，桌面端与浏览器端都携带，且服务端 WS 强制校验）；
+     保留 fetch Authorization 头与 localStorage kimi-web.server-credential 兜底。
+  2. API 基地址：优先 URL 查询参数 kimi_origin（桌面端）→
+     sessionStorage kimi-desktop-server-origin → location.origin（浏览器端），
+     拼绝对地址请求；桌面端从 app://renderer 跨源调用本机服务器，服务端已把
+     app://renderer 列入 CORS 允许来源并放行 Authorization 头。
+  3. 诊断新增 authOk / wsToken / apiOrigin / earliestOrdinal。
+- 测试：PASS 10 改为按桌面端场景驱动（页面位置 app://renderer + kimi_origin，
+  token 只从 new WebSocket(url, ['kimi-code.bearer.ws-secret-9']) 子协议获得），
+  断言翻页请求为绝对地址 http://127.0.0.1:26673/api/v1/sessions/session_D/... 且带
+  Authorization: Bearer ws-secret-9。十组测试全部通过。
+- 本机实测（浏览器源）：状态条与弹窗 115,672,406 tok 与服务端 45 个 turn 全量求和一致；
+  桌面端待重启后确认。
+
+
 【B. kimi-usage-asar 后端缓存解析补丁】
 ---------------------------------------
 背景：Kimi Code 接 magpie 网关的 WorkBuddy / DeepSeek 渠道时，
@@ -282,6 +307,7 @@ v2.5 —— 随 kimi-usage-ui v2.7 整轮聚合同步更新压缩包与 GitHub �
 v2.6 —— 随 kimi-usage-ui v2.8 修复同步更新压缩包与 GitHub 仓库。
 v2.7 —— 随 kimi-usage-ui v2.9 修复同步更新压缩包与 GitHub 仓库。
 v2.8 —— 随 kimi-usage-ui v2.10 全会话统计同步更新压缩包与 GitHub 仓库。
+v2.9 —— 随 kimi-usage-ui v2.11 桌面端修复同步更新压缩包与 GitHub 仓库。
 
 
 【当前验证结果】
