@@ -280,6 +280,17 @@ v2.12 —— 修复桌面端「更早历史」仍显示"待补全"（网络层�
   - node test-patch.mjs 十一组测试全部通过。
 
 
+v2.13.1 —— 修复 kimi-usage-ui 安装器的幂等漂移；记录 kimi-usage-asar 的 1.9.0 适配
+- 问题（A. kimi-usage-ui）：buildBlock 生成的块以 '\n' 开头，apply.mjs 拼接时又补一个 '\n'，
+  每次重装 boot.js 多一个空行，反复安装持续膨胀。
+- 修复（A）：块不再带前导换行，拼接改为 replace(/\s+$/,'') + '\n' + block。
+- 验证（A）：从 3,918 字节原版连续安装两次均为 85,159 字节；Kimi Code 1.9.0 安装后 boot.js
+  99,308 字节，node --check 通过。
+- 记录（B. kimi-usage-asar）：Kimi Code 1.9.0 把 usage 解析函数从 out/controller-*.cjs 搬到
+  out/persistentToken-*.cjs，通用结构兜底（inputCacheRead + cache_write_tokens）自动识别，
+  无需改代码；apply.mjs 直接成功，status.mjs 目标模块显示 persistentToken-BZHQOaRr.cjs。
+
+
 v2.13 —— 胶囊末尾时间改为「发送这条消息时的时间」
 - 问题：胶囊末尾显示的是整轮结束时刻，与 Kimi 自带的回复消息时间（.a-time）几乎重合，
   两处时间重复。

@@ -57,7 +57,7 @@ export function stripPatch(content) {
 export function buildBlock(sourceJs) {
   // 语法预检，出错时抛异常阻止写入坏代码
   new Function(sourceJs);
-  return `\n${START_MARK}\n${sourceJs}\n${END_MARK}\n`;
+  return `${START_MARK}\n${sourceJs}\n${END_MARK}\n`;
 }
 
 export function hasPatch(content) {
