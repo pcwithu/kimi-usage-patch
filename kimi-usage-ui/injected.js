@@ -263,12 +263,13 @@
       var toolMs = 0;
       var toolKeys = Object.keys(t.tools);
       for (var m = 0; m < toolKeys.length; m++) toolMs += t.tools[toolKeys[m]];
+      var toolCount = toolKeys.length;
       var totalMs = t.endMs !== null && t.startMs !== null && t.endMs >= t.startMs ? (t.endMs - t.startMs) : null;
       var tps = streamMsSum > 50 && tOutForTps > 0 ? tOutForTps / (streamMsSum / 1000) : null;
       return {
         turnId: t.turnId, usage: usage, inTotal: inTotal, totalTok: totalTok,
         cachePct: inTotal > 0 ? (usage.cacheRead / inTotal * 100).toFixed(2) : null,
-        stepCount: stepCount, totalMs: totalMs, modelMs: modelMs, toolMs: toolMs,
+        stepCount: stepCount, totalMs: totalMs, modelMs: modelMs, toolMs: toolMs, toolCount: toolCount,
         ttftAvgMs: ttftN ? ttftSum / ttftN : null, tps: tps,
         streamMs: streamMsSum, outForTps: tOutForTps, startMs: t.startMs, endMs: t.endMs, finished: t.finished,
       };
@@ -278,12 +279,12 @@
     // continuation chain). Merge them back into a single round summary so the
     // pill under an .a-msg shows the whole round instead of its first turn.
     function calcRound(list) {
-      var u = mkUsage(), steps = 0, modelMs = 0, toolMs = 0, ttftSum = 0, ttftN = 0, streamMs = 0, outForTps = 0;
+      var u = mkUsage(), steps = 0, modelMs = 0, toolMs = 0, toolCount = 0, ttftSum = 0, ttftN = 0, streamMs = 0, outForTps = 0;
       var startMs = null, endMs = null, finished = true, ids = [];
       for (var i = 0; i < list.length; i++) {
         var c = list[i];
         ids.push(c.turnId);
-        addU(u, c.usage); steps += c.stepCount; modelMs += c.modelMs; toolMs += c.toolMs;
+        addU(u, c.usage); steps += c.stepCount; modelMs += c.modelMs; toolMs += c.toolMs; toolCount += c.toolCount || 0;
         if (c.ttftAvgMs !== null) { ttftSum += c.ttftAvgMs; ttftN++; }
         streamMs += c.streamMs; outForTps += c.outForTps;
         if (c.startMs && (startMs === null || c.startMs < startMs)) startMs = c.startMs;
@@ -295,7 +296,7 @@
         turnId: list[0].turnId, roundTurnIds: ids, usage: u, inTotal: inTotal, totalTok: sumU(u),
         cachePct: inTotal > 0 ? (u.cacheRead / inTotal * 100).toFixed(2) : null,
         stepCount: steps, totalMs: (endMs !== null && startMs !== null && endMs >= startMs) ? (endMs - startMs) : null,
-        modelMs: modelMs, toolMs: toolMs, ttftAvgMs: ttftN ? ttftSum / ttftN : null,
+        modelMs: modelMs, toolMs: toolMs, toolCount: toolCount, ttftAvgMs: ttftN ? ttftSum / ttftN : null,
         tps: streamMs > 50 && outForTps > 0 ? outForTps / (streamMs / 1000) : null,
         streamMs: streamMs, outForTps: outForTps, startMs: startMs, endMs: endMs, finished: finished,
       };
@@ -332,9 +333,12 @@
         curGroup.push(gc);
       }
       var roundOf = Object.create(null);
+      var roundMsSum = 0, roundMsN = 0, toolCount = 0;
       for (var gj = 0; gj < groups.length; gj++) {
         var round = calcRound(groups[gj]);
         for (var gk = 0; gk < round.roundTurnIds.length; gk++) roundOf[round.roundTurnIds[gk]] = round;
+        if (round.totalMs !== null) { roundMsSum += round.totalMs; roundMsN++; }
+        toolCount += round.toolCount || 0;
       }
       var u = mkUsage(), steps = 0, modelMs = 0, toolMs = 0, ttftSum = 0, ttftN = 0, streamMsAll = 0, outForTpsAll = 0;
       for (var i = 0; i < turns.length; i++) {
@@ -358,13 +362,42 @@
         histTurns++;
       }
       var fullIn = fullU.inputOther + fullU.cacheRead + fullU.cacheWrite;
+      // Full-session round/step totals: loaded page + older history pages.
+      // History turns only carry steps/continuation/ordinal; a missing
+      // continuation falls back to one round per turn.
+      var histList = [];
+      for (var hk2 in sess.hist.turns) {
+        if (!Object.prototype.hasOwnProperty.call(sess.hist.turns, hk2)) continue;
+        histList.push(sess.hist.turns[hk2]);
+      }
+      histList.sort(function (a, b) {
+        var ao = a.ordinal === null ? -1 : a.ordinal, bo = b.ordinal === null ? -1 : b.ordinal;
+        return ao - bo;
+      });
+      var histRounds = 0, histSteps = 0;
+      for (var hi = 0; hi < histList.length; hi++) {
+        var he = histList[hi];
+        histSteps += he.steps || 0;
+        var hContinues = he.continuation === 'turn' || he.continuation === 'background';
+        if (histRounds === 0 || !hContinues) histRounds++;
+      }
+      // The earliest loaded turn may continue the last history round.
+      var firstLoadedContinues = false;
+      if (turns.length) {
+        var firstT = sess.turns[turns[0].turnId];
+        if (firstT && !firstT.hasOpener && (firstT.continuation === 'turn' || firstT.continuation === 'background')) firstLoadedContinues = true;
+      }
+      var fullRounds = groups.length + histRounds - (histRounds > 0 && firstLoadedContinues ? 1 : 0);
+      var fullSteps = steps + histSteps;
       return {
         sessionId: sess.id, turns: turns, rounds: groups.length, roundOf: roundOf, steps: steps, usage: u,
         totalTok: sumU(u), inTotal: inT, cachePct: inT > 0 ? (u.cacheRead / inT * 100).toFixed(2) : null,
         fullUsage: fullU, fullTotalTok: sumU(fullU), fullIn: fullIn,
         fullCachePct: fullIn > 0 ? (fullU.cacheRead / fullIn * 100).toFixed(2) : null,
+        fullRounds: fullRounds, fullSteps: fullSteps, histRounds: histRounds, histSteps: histSteps,
         histTurns: histTurns, histTok: histTok, histState: sess.hist.state, histPages: sess.hist.pages, hasMore: !!sess.hasMore,
-        modelMs: modelMs, toolMs: toolMs, ttftAvgMs: ttftN ? ttftSum / ttftN : null,
+        modelMs: modelMs, toolMs: toolMs, toolCount: toolCount, avgRoundMs: roundMsN ? roundMsSum / roundMsN : null,
+        ttftAvgMs: ttftN ? ttftSum / ttftN : null,
         tps: streamMsAll > 50 && outForTpsAll > 0 ? outForTpsAll / (streamMsAll / 1000) : null,
         contextTokens: sess.contextTokens, contextLimit: sess.contextLimit, lastUpdate: sess.lastUpdate,
       };
@@ -383,7 +416,7 @@
         var u = normUsage(t.usage);
         var hasSteps = Array.isArray(t.steps) && t.steps.length > 0;
         if (!u && !hasSteps) continue;
-        sess.hist.turns[tid] = { usage: u || mkUsage(), steps: hasSteps ? t.steps.length : 1, ordinal: typeof t.ordinal === 'number' ? t.ordinal : null };
+        sess.hist.turns[tid] = { usage: u || mkUsage(), steps: hasSteps ? t.steps.length : 1, ordinal: typeof t.ordinal === 'number' ? t.ordinal : null, continuation: typeof t.continuation === 'string' ? t.continuation : null };
         added++;
       }
       return added;
@@ -634,8 +667,19 @@
       '.kts-sec{margin:12px 0 4px;font-size:12px;color:#8b8d98}',
       '.kts-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:13px}',
       '.kts-row .k{color:#5f626d}.kts-row .v{font-variant-numeric:tabular-nums;font-weight:500}',
+      '.kts-ctxbar{height:8px;border-radius:4px;background:rgba(127,127,150,.18);overflow:hidden;margin:4px 0 10px}',
+      '.kts-ctxbar>i{display:block;height:100%;border-radius:4px;background:#188038}',
+      '.kts-ctxbar.kts-ctx-warn>i{background:#e37400}',
+      '.kts-ctxbar.kts-ctx-danger>i{background:#d93025}',
+      '.kts-chip.kts-ctx-warn{color:#e37400;border-color:rgba(227,116,0,.45)}',
+      '.kts-chip.kts-ctx-danger{color:#d93025;border-color:rgba(217,48,37,.45)}',
       'html[data-color-scheme="dark"] .kts-card{background:#26272b;color:#e6e8eb;border-color:rgba(255,255,255,.12);box-shadow:0 10px 30px rgba(0,0,0,.45)}',
       'html[data-color-scheme="dark"] .kts-row .k{color:#a5a8b2}',
+      'html[data-color-scheme="dark"] .kts-ctxbar>i{background:#4caf72}',
+      'html[data-color-scheme="dark"] .kts-ctxbar.kts-ctx-warn>i{background:#f0a04b}',
+      'html[data-color-scheme="dark"] .kts-ctxbar.kts-ctx-danger>i{background:#ff6b6b}',
+      'html[data-color-scheme="dark"] .kts-chip.kts-ctx-warn{color:#f0a04b;border-color:rgba(240,160,75,.5)}',
+      'html[data-color-scheme="dark"] .kts-chip.kts-ctx-danger{color:#ff6b6b;border-color:rgba(255,107,107,.5)}',
     ].join('\n');
 
     var currentCard = null;
@@ -653,6 +697,14 @@
 
     function escHtml(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
+    function ctxLevel(tokens, limit) {
+      if (tokens === null || tokens === undefined || !limit) return '';
+      var pct = tokens / limit * 100;
+      if (pct >= 90) return 'kts-ctx-danger';
+      if (pct >= 75) return 'kts-ctx-warn';
+      return '';
+    }
+
     function showCard(anchor, title, sections) {
       if (currentCard && currentCard._anchor === anchor) { closeCard(); return; }
       closeCard();
@@ -663,6 +715,7 @@
         var sec = sections[i];
         if (sec.head) html += '<div class="kts-sec">' + escHtml(sec.head) + '</div>';
         for (var j = 0; j < sec.rows.length; j++) html += '<div class="kts-row"><span class="k">' + escHtml(sec.rows[j][0]) + '</span><span class="v">' + escHtml(sec.rows[j][1]) + '</span></div>';
+        if (sec.html) html += sec.html;
       }
       card.innerHTML = html;
       document.body.appendChild(card);
@@ -704,7 +757,13 @@
         if (!target) for (var x = 0; x < all.turns.length; x++) if (all.turns[x].turnId === tid) target = all.turns[x];
         if (!target) return;
         showCard(btn, '本轮性能与用量概况', [
-          { head: '耗时与生成速度', rows: [['总用时', fmtDur(target.totalMs)], ['输出速度', target.tps !== null ? target.tps.toFixed(1) + ' tok/s' : '-']] },
+          { head: '耗时与生成速度', rows: [
+            ['总用时', fmtDur(target.totalMs)],
+            ['首 token 平均 (TTFT)', target.ttftAvgMs !== null ? (target.ttftAvgMs / 1000).toFixed(1) + '秒' : '-'],
+            ['输出速度', target.tps !== null ? target.tps.toFixed(1) + ' tok/s' : '-'],
+            ['步骤数', target.stepCount + ' 步'],
+            ['工具调用', (target.toolCount || 0) + ' 次' + (target.toolMs > 0 ? ' · ' + fmtDur(target.toolMs) : '')],
+          ] },
           { head: 'TOKEN 消耗分解', rows: [
             ['总消耗', fmtInt(target.totalTok) + ' tok'],
             ['输入' + (target.cachePct !== null ? '  命中 ' + target.cachePct + '%' : ''), fmtInt(target.inTotal) + ' tok'],
@@ -873,9 +932,11 @@
       }
 
       var ctxPct = sum.contextTokens !== null && sum.contextLimit ? Math.round(sum.contextTokens / sum.contextLimit * 100) + '%' : '';
-      var html = '<span class="kts-chip" data-kts-act="sess">⟳ ' + sum.rounds + ' 轮 ' + sum.steps + ' 步' + (sum.tps !== null ? ' · ' + Math.round(sum.tps) + ' tok/s' : '') + '</span>' +
+      var ctxCls = ctxLevel(sum.contextTokens, sum.contextLimit);
+      var ctxTip = (sum.contextTokens !== null && sum.contextLimit) ? ' title="' + escHtml(fmtInt(sum.contextTokens) + ' / ' + fmtInt(sum.contextLimit) + ' tok') + '"' : '';
+      var html = '<span class="kts-chip" data-kts-act="sess">⟳ ' + sum.fullRounds + ' 轮 ' + sum.fullSteps + ' 步' + (sum.tps !== null ? ' · ' + Math.round(sum.tps) + ' tok/s' : '') + '</span>' +
         '<span class="kts-chip" data-kts-act="tok">⏱ ' + fmtCompact(sum.fullTotalTok) + ' tok' + (sum.fullCachePct !== null ? ' · 缓存命中 ' + sum.fullCachePct + '%' : '') + '</span>' +
-        (ctxPct ? '<span class="kts-chip" data-kts-act="ctx">◔ ' + ctxPct + '</span>' : '');
+        (ctxPct ? '<span class="kts-chip' + (ctxCls ? ' ' + ctxCls : '') + '" data-kts-act="ctx"' + ctxTip + '>◔ ' + ctxPct + '</span>' : '');
 
       var bar = document.querySelector('.kts-statusbar');
       if (!bar) { bar = document.createElement('div'); bar.className = 'kts-statusbar'; }
@@ -925,7 +986,7 @@
         var domIds = [];
         for (var dj = 0; dj < containers.length; dj++) domIds.push(String(containers[dj].getAttribute('data-turn-id')));
         var diagKey = 'kts-diag-' + String(activeSessionId).slice(0, 12);
-        localStorage.setItem(diagKey, JSON.stringify({
+        var diag = {
           sessionId: activeSessionId, domActive: domActiveSession(), rounds: sum.rounds, steps: sum.steps, totalTok: sum.totalTok,
           cachePct: sum.cachePct, fullTotalTok: sum.fullTotalTok, fullCachePct: sum.fullCachePct, hasMore: sum.hasMore,
           histState: sum.histState, histPages: sum.histPages, histTurns: sum.histTurns, histTok: sum.histTok, histError: sess.hist.error,
@@ -934,8 +995,14 @@
           domIds: domIds, matchedByAlias: matchedByAlias, matchedByUuid: matchedByUuid, matchedByOrder: matchedByOrder,
           turnsSummary: allTurnIds.slice(-12), itemsSamples: itemsSamples,
           uuidKeys: Object.keys(sess.uuidMap).slice(0, 10), idMapKeys: Object.keys(sess.idMap).slice(0, 10),
-          lastError: window.__ktsLastError || null, at: Date.now(),
-        }));
+          lastError: window.__ktsLastError || null,
+        };
+        var diagSig = JSON.stringify(diag);
+        if (diagSigs[diagKey] !== diagSig) {
+          diagSigs[diagKey] = diagSig;
+          diag.at = Date.now();
+          localStorage.setItem(diagKey, JSON.stringify(diag));
+        }
       } catch (e) {}
     }
 
@@ -950,12 +1017,29 @@
         var act = t.getAttribute('data-kts-act');
         var s = computeSummary(activeSessionId);
         if (act === 'sess') {
-          showCard(t, '会话统计', [{ rows: [
-            ['模型用时', fmtDur(s.modelMs)], ['工具调用用时', fmtDur(s.toolMs)],
+          var statRows = [
+            ['轮数 / 步数（全会话）', s.fullRounds + ' 轮 ' + s.fullSteps + ' 步'],
+          ];
+          if (s.hasMore || s.histTurns > 0) {
+            statRows.push(['  页面已加载', s.rounds + ' 轮 ' + s.steps + ' 步']);
+            var histStat;
+            if (s.histState === 'done') histStat = s.histRounds + ' 轮 ' + s.histSteps + ' 步（' + s.histTurns + ' 个 turn）';
+            else if (s.histState === 'loading') histStat = '统计中…';
+            else if (s.histState === 'error') histStat = '获取失败，稍后自动重试';
+            else histStat = '待补全';
+            if (s.histState !== 'done' && s.histTurns > 0) histStat += '（已取 ' + s.histTurns + ' 个 turn · ' + s.histRounds + ' 轮 ' + s.histSteps + ' 步）';
+            statRows.push(['  更早历史', histStat]);
+          }
+          statRows.push(
+            ['平均每轮用时', fmtDur(s.avgRoundMs)],
+            ['模型用时', fmtDur(s.modelMs)],
+            ['工具调用', (s.toolCount || 0) + ' 次'],
+            ['工具调用用时', fmtDur(s.toolMs)],
             ['首 token 平均 (TTFT)', s.ttftAvgMs !== null ? (s.ttftAvgMs / 1000).toFixed(1) + '秒' : '-'],
             ['输出速度 (TPS)', s.tps !== null ? Math.round(s.tps) + ' tok/s' : '-'],
-            ['统计范围', '页面已加载的 ' + s.turns.length + ' 个 turn'],
-          ] }]);
+            ['统计范围', '用时/TTFT/TPS 仅页面已加载的 ' + s.turns.length + ' 个 turn']
+          );
+          showCard(t, '会话统计', [{ rows: statRows }]);
         } else if (act === 'tok') {
           var tokRows = [
             ['总消耗', fmtInt(s.fullTotalTok) + ' tok'], ['缓存命中', (s.fullCachePct !== null ? s.fullCachePct + '%' : '-')],
@@ -977,16 +1061,22 @@
           }
           showCard(t, 'Token 用量', tokSections);
         } else {
-          var pctStr = s.contextTokens !== null && s.contextLimit ? (s.contextTokens / s.contextLimit * 100).toFixed(1) + '%' : '-';
+          var ctxTok = s.contextTokens, ctxLim = s.contextLimit;
+          var ctxPctNum = ctxTok !== null && ctxLim ? Math.min(100, Math.max(0, ctxTok / ctxLim * 100)) : null;
+          var pctStr = ctxPctNum !== null ? ctxPctNum.toFixed(1) + '%' : '-';
+          var ctxHtml = ctxPctNum !== null
+            ? '<div class="kts-ctxbar' + (ctxLevel(ctxTok, ctxLim) ? ' ' + ctxLevel(ctxTok, ctxLim) : '') + '" title="' + escHtml(fmtInt(ctxTok) + ' / ' + fmtInt(ctxLim) + ' tok') + '"><i style="width:' + ctxPctNum.toFixed(1) + '%"></i></div>'
+            : '';
           showCard(t, '上下文占用', [{ rows: [
-            ['当前上下文 Token', s.contextTokens !== null ? fmtInt(s.contextTokens) + ' tok' : '-'],
-            ['上下文上限', s.contextLimit ? fmtInt(s.contextLimit) + ' tok' : '-'], ['占用比例', pctStr],
-          ] }]);
+            ['当前上下文 Token', ctxTok !== null ? fmtInt(ctxTok) + ' tok' : '-'],
+            ['上下文上限', ctxLim ? fmtInt(ctxLim) + ' tok' : '-'], ['占用比例', pctStr],
+          ], html: ctxHtml }]);
         }
       });
     }
 
     var renderTimer = null;
+    var diagSigs = Object.create(null);
     function scheduleRender() {
       if (renderTimer) return;
       renderTimer = setTimeout(function () { renderTimer = null; try { render(); } catch (e) { window.__ktsLastError = String(e && (e.stack || e)); } }, 500);
@@ -999,7 +1089,14 @@
 
     var mo = new MutationObserver(function (muts) {
       for (var i = 0; i < muts.length; i++) {
-        if (muts[i].addedNodes && muts[i].addedNodes.length) { scheduleRender(); break; }
+        var added = muts[i].addedNodes || [];
+        for (var j = 0; j < added.length; j++) {
+          var n = added[j];
+          var cls = n && typeof n.className === 'string' ? n.className : '';
+          if (cls.indexOf('kts-') === 0) continue;
+          scheduleRender();
+          return;
+        }
       }
     });
     function startObs() {
@@ -1007,7 +1104,20 @@
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObs); else startObs();
     document.addEventListener('click', function () { setTimeout(scheduleRender, 60); }, true);
-    setInterval(scheduleRender, 3000);
+    var hiddenTicks = 0;
+    function pollTick() {
+      if (document.hidden) {
+        hiddenTicks++;
+        if (hiddenTicks >= 5) { hiddenTicks = 0; scheduleRender(); }
+        return;
+      }
+      hiddenTicks = 0;
+      scheduleRender();
+    }
+    setInterval(pollTick, 3000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { hiddenTicks = 0; scheduleRender(); }
+    });
   } catch (e) {
     // 补丁失败不影响界面运行
   }

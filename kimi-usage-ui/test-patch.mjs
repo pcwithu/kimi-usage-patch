@@ -522,7 +522,7 @@ try {
   const dBarEl = document.querySelector('.kts-statusbar');
   const dBar = dBarEl.innerHTML;
   assert.ok(dBar.includes('2.1k tok · 缓存命中 91.00%'), '状态条应显示全会话总量/命中: ' + dBar);
-  assert.ok(dBar.includes('1 轮 1 步'), '轮/步等时长指标仍来自已加载轮次: ' + dBar);
+  assert.ok(dBar.includes('11 轮 11 步'), '状态条轮/步应为全会话（已加载 1 轮 1 步 + 更早历史 10 轮 10 步）: ' + dBar);
 
   dBarEl.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'tok'); c.parentElement = dBarEl; return c; })() });
   let dCards = document.body.querySelectorAll('.kts-card');
@@ -535,6 +535,7 @@ try {
   dBarEl.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'sess'); c.parentElement = dBarEl; return c; })() });
   dCards = document.body.querySelectorAll('.kts-card');
   assert.ok(dCards.length === 1 && dCards[0].innerHTML.includes('会话统计') && dCards[0].innerHTML.includes('页面已加载的 1 个 turn'), '会话统计卡片应标注统计范围: ' + dCards[0].innerHTML);
+  assert.ok(dCards[0].innerHTML.includes('11 轮 11 步') && dCards[0].innerHTML.includes('更早历史') && dCards[0].innerHTML.includes('10 轮 10 步（10 个 turn）'), '会话统计应分开展示全会话/页面已加载/更早历史轮步: ' + dCards[0].innerHTML);
   fireDocPointerDown(underlyingBtn);
 
   await new Promise((r) => setTimeout(r, 1200));
@@ -601,6 +602,81 @@ try {
   assert.ok(eTokHtml.includes('页面已加载') && eTokHtml.includes('1 个 turn · 550 tok') && eTokHtml.includes('更早历史') && eTokHtml.includes('3 个 turn · 650 tok'), '应区分页面已加载与更早历史: ' + eTokHtml);
   fireDocPointerDown(underlyingBtn);
   console.log('PASS 11: web 场景翻页请求带上 WS 子协议捕获的 Authorization，Token 用量=全会话总量');
+
+  // PASS 12: 上下文占用百分比配色/进度条 + 会话统计/本轮弹窗新增指标
+  ws.emit({ session_id: 'session_E', type: 'context', context_tokens: 92000, max_context_tokens: 100000 });
+  await new Promise((r) => setTimeout(r, 900));
+  const fBarEl = document.querySelector('.kts-statusbar');
+  assert.ok(fBarEl.innerHTML.includes('kts-ctx-danger') && fBarEl.innerHTML.includes('◔ 92%'), '≥90% 上下文状态条应红色分级并显示 92%: ' + fBarEl.innerHTML);
+
+  fBarEl.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'ctx'); c.parentElement = fBarEl; return c; })() });
+  let fCards = document.body.querySelectorAll('.kts-card');
+  assert.equal(fCards.length, 1, '应打开上下文占用卡片');
+  const fCtxHtml = fCards[0].innerHTML;
+  assert.ok(fCtxHtml.includes('kts-ctxbar') && fCtxHtml.includes('kts-ctx-danger') && fCtxHtml.includes('width:92.0%') && fCtxHtml.includes('92.0%') && fCtxHtml.includes('92,000 / 100,000 tok'), '上下文弹窗应有 92% 进度条与悬停数值: ' + fCtxHtml);
+  fireDocPointerDown(underlyingBtn);
+
+  fBarEl.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'sess'); c.parentElement = fBarEl; return c; })() });
+  fCards = document.body.querySelectorAll('.kts-card');
+  const fSessHtml = fCards[0].innerHTML;
+  assert.ok(fSessHtml.includes('轮数 / 步数') && fSessHtml.includes('1 轮 1 步') && fSessHtml.includes('平均每轮用时') && fSessHtml.includes('10秒') && fSessHtml.includes('工具调用') && fSessHtml.includes('0 次'), '会话统计应补充轮/步、平均每轮用时、工具调用次数: ' + fSessHtml);
+  fireDocPointerDown(underlyingBtn);
+
+  const ePillNow = e1El.querySelectorAll('.kts-pill');
+  assert.equal(ePillNow.length, 1, 'session_E 胶囊应仍在');
+  ePillNow[0].listeners.click[0].call(ePillNow[0], { stopPropagation() {} });
+  fCards = document.body.querySelectorAll('.kts-card');
+  const fPillHtml = fCards[0].innerHTML;
+  assert.ok(fPillHtml.includes('本轮性能与用量概况') && fPillHtml.includes('首 token 平均 (TTFT)') && fPillHtml.includes('步骤数') && fPillHtml.includes('1 步') && fPillHtml.includes('工具调用'), '本轮弹窗应补充 TTFT、步骤数、工具调用: ' + fPillHtml);
+  fireDocPointerDown(underlyingBtn);
+  console.log('PASS 12: 上下文占用分级配色与进度条、会话统计/本轮弹窗新增指标均正确');
+
+  // PASS 13: 全会话轮数/步数按 continuation 续接合并（历史末轮 + 已加载首轮续接）
+  rowE.className = 'se';
+  const rowF = new El('div'); rowF.className = 'se on'; rowF.setAttribute('data-session-id', 'session_F');
+  document.body.appendChild(rowF);
+  for (const fn of docListeners.click || []) fn({});
+  await new Promise((r) => setTimeout(r, 900));
+
+  fetchCalls.length = 0;
+  fetchHandler = (url) => {
+    if (!String(url).includes('/api/v1/sessions/session_F/agents/main/turns')) return null;
+    return Promise.resolve({
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ code: 0, msg: 'success', data: {
+        turns: [
+          { turn_id: 't_f2', ordinal: 2, status: 'ended', continuation: 'turn', usage: rUsage(10, 40, 10), steps: [{ index: 1, usage: rUsage(10, 40, 10) }], items: [] },
+          { turn_id: 't_f1', ordinal: 1, status: 'ended', continuation: 'none', usage: rUsage(10, 40, 10), steps: [{ index: 1, usage: rUsage(10, 40, 10) }], items: [] },
+        ],
+        has_more: false,
+      } }),
+      clone() { return { text: () => Promise.resolve('') }; },
+    });
+  };
+  const f1El = new El('div'); f1El.className = 'a-msg turn-anchor';
+  f1El.setAttribute('data-turn-id', 'ffffffff-1111-2222-3333-444444444444:0');
+  document.body.appendChild(f1El);
+  ws.emit({
+    session_id: 'session_F', agent_id: 'main', has_more: true,
+    turns: [{
+      turn_id: 't_f3', ordinal: 3, kind: 'agent', status: 'ended', outcome: 'completed', turn_number: 3,
+      started_at: '2026-01-08T00:00:00.000Z', ended_at: '2026-01-08T00:00:10.000Z', continuation: 'background',
+      usage: rUsage(10, 40, 10),
+      steps: [{ index: 1, started_at: '2026-01-08T00:00:00.000Z', ended_at: '2026-01-08T00:00:10.000Z', usage: rUsage(10, 40, 10) }],
+      items: [{ type: 'assistant_message', item_id: 'ffffffff-1111-2222-3333-444444444444:0', step_index: 1, text: 'f reply' }],
+    }],
+  });
+  await new Promise((r) => setTimeout(r, 1600));
+  const fBar2 = document.querySelector('.kts-statusbar');
+  assert.ok(fBar2.innerHTML.includes('1 轮 3 步'), '历史 t_f1 独立成轮、t_f2 续接、已加载 t_f3(background) 续接并入历史最后一轮，应为 1 轮 3 步: ' + fBar2.innerHTML);
+  fBar2.listeners.click[0]({ stopPropagation() {}, target: (() => { const c = new El('span'); c.setAttribute('data-kts-act', 'sess'); c.parentElement = fBar2; return c; })() });
+  const fCards2 = document.body.querySelectorAll('.kts-card');
+  assert.equal(fCards2.length, 1, '应打开会话统计卡片');
+  const fSess2 = fCards2[0].innerHTML;
+  assert.ok(fSess2.includes('轮数 / 步数（全会话）') && fSess2.includes('1 轮 3 步') && fSess2.includes('页面已加载') && fSess2.includes('1 轮 1 步') && fSess2.includes('更早历史') && fSess2.includes('1 轮 2 步（2 个 turn）'), '会话统计应按续接合并展示全会话/已加载/更早历史轮步: ' + fSess2);
+  fireDocPointerDown(underlyingBtn);
+  console.log('PASS 13: 全会话轮数/步数按 continuation 续接合并（历史末轮 + 已加载首轮）正确');
 
   console.log('\n全部测试通过。');
 } finally {

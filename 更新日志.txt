@@ -304,6 +304,40 @@ v2.13 —— 胶囊末尾时间改为「发送这条消息时的时间」
 - 顺带：patch-lib.mjs 候选路径补上 C/D/E/F:\Agents\Kimi Code，本机默认路径可直接 apply。
 
 
+v2.14 —— 参考 better-kimi-codes 优化：上下文占用分级/进度条 + 弹窗补指标 + 后台降频（2027-01-02）
+- 上下文占用：状态条上下文占比按 ≥75% 橙色、≥90% 红色分级；"上下文占用"弹窗改为
+  百分比 + 进度条（悬停显示"已用 / 上限"）。数据仍用帧里的 context_tokens /
+  max_context_tokens，不读配置文件、不加后台进程。
+- 弹窗补充已有数据可算的指标：
+  · "本轮性能与用量概况"增加 首 token 平均 (TTFT)、步骤数、工具调用次数与用时；
+  · "会话统计"增加 轮数/步数、平均每轮用时、工具调用次数。
+- 渲染降频与防重写：页面隐藏（最小化/切后台）时轮询从 3 秒降为 15 秒，恢复可见
+  立即刷新；MutationObserver 跳过补丁自己插入的 kts- 节点，避免自触发重渲染；
+  诊断 localStorage 仅在内容签名变化时写入，不再每 3 秒重写。
+- 保留：按 turn/step id 聚合（不引入按 usage 数值配对）、30 秒翻页失败退避、
+  胶囊格式与 asar 修正不变。
+- 测试：新增 PASS 12（上下文 92% 红色分级 + 进度条、会话统计/本轮弹窗新增指标），
+  十二组测试全部通过。
+
+
+v2.15 —— 「会话统计」轮数/步数改为全会话（含更早历史）（2027-01-02）
+- 问题：会话统计里的轮数/步数等只统计页面已加载的最近一页 turn
+  （弹窗底部标注"页面已加载的 10 个 turn"），与「Token 用量」的全会话口径不一致。
+- 修复：
+  1. ingestHistPage 额外记录历史 turn 的 continuation（续接类型）。
+  2. computeSummary 新增全会话 fullRounds / fullSteps：历史 turn 按 ordinal 升序，
+     continuation 为 turn/background 并入上一轮，否则开新轮；已加载首轮若是续接
+     （非 opener 且 continuation 为 turn/background）则并入历史最后一轮。
+  3. 「会话统计」弹窗：轮数/步数显示全会话，并像「Token 用量」一样分行列出
+     「页面已加载 / 更早历史」（统计中…/获取失败稍后重试/已取 N 个 turn）。
+     平均每轮用时、模型用时、工具调用、TTFT、TPS 仍只统计已加载 turn，并在
+     "统计范围"里注明。
+  4. 状态条「⟳ X 轮 Y 步」同步改为全会话数字。
+- 容错：翻页响应若缺 continuation 字段，按每个历史 turn 各自一轮处理。
+- 测试：PASS 10 状态条断言改为全会话 11 轮 11 步并校验弹窗分开展示；新增 PASS 13
+  （历史末轮 + 已加载首轮 background 续接合并为 1 轮 3 步）；十三组测试全部通过。
+
+
 【B. kimi-usage-asar 后端缓存解析补丁】
 ---------------------------------------
 背景：Kimi Code 接 magpie 网关的 WorkBuddy / DeepSeek 渠道时，
@@ -359,17 +393,21 @@ v2.8 —— 随 kimi-usage-ui v2.10 全会话统计同步更新压缩包与 GitH
 v2.9 —— 随 kimi-usage-ui v2.11 桌面端修复同步更新压缩包与 GitHub 仓库。
 v2.10 —— 随 kimi-usage-ui v2.12 桌面端网络层鉴权修复同步更新压缩包与 GitHub 仓库。
 v2.11 —— 随 kimi-usage-ui v2.13（胶囊时间改为发送时刻）同步更新压缩包与 GitHub 仓库。
+v2.12 —— 随 kimi-usage-ui v2.14（上下文占用分级/进度条、弹窗补指标、后台降频）同步更新压缩包与 GitHub 仓库。
+v2.13 —— 随 kimi-usage-ui v2.15（会话统计轮数/步数改为全会话）同步更新压缩包与 GitHub 仓库。
 
 
 【当前验证结果】
 ----------------
-- kimi-usage-ui：node test-patch.mjs 十一组测试全部通过（apply 幂等、原版备份、
+- kimi-usage-ui：node test-patch.mjs 十三组测试全部通过（apply 幂等、原版备份、
   restore 哈希 100% 还原、统计计算、UUID 映射、20 次弹窗开关防遮挡、三个弹窗内容、
   新一轮开始时不会显示上一轮用量、反复切换会话胶囊与状态条正确、同一轮多个 turn 聚合成
   一个胶囊并显示整轮发送时刻、同一轮多个 a-msg 容器只保留最后一个胶囊、
   真实实时帧下旧轮不被污染 + debug usage 不重复计 + 新轮胶囊正确收尾、
   has_more 时自动翻页补全会话历史并区分页面已加载/更早历史、
-  桌面端无 JS token 仍自动翻页 + web 端带 WS 子协议 token 翻页）。
+  桌面端无 JS token 仍自动翻页 + web 端带 WS 子协议 token 翻页、
+  上下文占用分级配色与进度条 + 会话统计/本轮弹窗新增指标、
+  会话统计轮数/步数全会话并按 continuation 续接合并（PASS 13））。
 - kimi-usage-asar：node test-patch.mjs 五组测试全部通过（apply 幂等、5 种 usage 语义、
   restore 哈希 100% 还原、通用结构兜底等长且可逆）。
 - 本机补丁状态：两个补丁均为"已打补丁"，原版备份完好（SHA256 可核对）。
